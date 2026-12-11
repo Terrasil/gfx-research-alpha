@@ -1,0 +1,80 @@
+#version 460 core
+// 64 lanes hold one or more complete N*N tiles. Each stored sample is fetched
+// once. No-edge resolve is evaluated once per tile and broadcast; the mask
+// variant performs per-pixel compositing using the same cached tile samples.
+layout(local_size_x=64) in;
+layout(binding=0) uniform sampler2D uLit;
+layout(binding=1) uniform sampler2D uDepth;
+layout(binding=2) uniform usampler2DArray uCoverage;
+layout(rgba16f,binding=0) uniform writeonly image2D uOutput;
+layout(rgba16f,binding=1) uniform writeonly image2D uMeta;
+uniform int uKernel, uMode;
+shared vec4 samples[64]; // shaded RGB, physical opacity; 0 means opaque/background
+shared float depths[64];
+shared int order[64];
+shared int activeCount[64];
+shared vec4 blendResult[64]; // premultiplied transparent RGB, total opacity
+
+vec4 composite(int base,int count,bool sorted,uvec2 mask) {
+    vec3 sum=vec3(0); float total=0, trans=1;
+    for(int j=0;j<count;++j) {
+        int slot=order[base+j];
+        if ((mask[slot>>5] & (1u<<uint(slot&31)))==0u) continue;
+        vec4 v=samples[base+slot];
+        if(sorted) sum+=v.rgb*(v.a*trans);
+        else { sum+=v.rgb*v.a; total+=v.a; }
+        trans*=1.0-v.a;
+    }
+    float a=1.0-trans;
+    if(!sorted) sum=total>0.0?sum*(a/total):vec3(0);
+    return vec4(sum,a);
+}
+void main() {
+    ivec2 size=textureSize(uLit,0);
+    int n=uKernel, n2=n*n, perGroup=64/n2;
+    int tilesX=(size.x+n-1)/n, tilesY=(size.y+n-1)/n;
+    uint group=gl_WorkGroupID.x+gl_WorkGroupID.y*gl_NumWorkGroups.x;
+    int lane=int(gl_LocalInvocationIndex), localTile=lane/n2, slot=lane%n2;
+    int tile=int(group)*perGroup+localTile;
+    int base=localTile*n2;
+    bool tileActive=localTile<perGroup && tile<tilesX*tilesY;
+    ivec2 pixel=ivec2(tile%tilesX,tile/tilesX)*n+ivec2(slot%n,slot/n);
+    bool valid=tileActive && all(lessThan(pixel,size));
+    bool sorted=(uMode&2)!=0, edge=(uMode&1)!=0 && n>1;
+    samples[lane]=valid?texelFetch(uLit,pixel,0):vec4(0);
+    depths[lane]=valid && sorted?texelFetch(uDepth,pixel,0).r:1.0;
+    barrier();
+    if(tileActive && slot==0) {
+        int count=0;
+        for(int i=1;i<n2;++i) {
+            if(samples[base+i].a<=0.0) continue;
+            order[base+count++]=i;
+        }
+        if(sorted) {
+            for(int j=0;j<count;++j) {
+                int best=j;
+                for(int k=j+1;k<count;++k) {
+                    if(depths[base+order[base+k]]<depths[base+order[base+best]]) best=k;
+                }
+                int tmp=order[base+j]; order[base+j]=order[base+best]; order[base+best]=tmp;
+            }
+        }
+        activeCount[base]=count;
+        if(!edge) blendResult[base]=composite(base,count,sorted,uvec2(0xffffffffu));
+    }
+    barrier();
+    if(!valid) return;
+    vec4 own=samples[lane];
+    vec3 bg=own.a==0.0?own.rgb:samples[base].rgb;
+    vec4 blend=vec4(0);
+    int count=activeCount[base];
+    if(count>0) {
+        if(edge) {
+            uvec2 mask=uvec2(texelFetch(uCoverage,ivec3(pixel,0),0).r,0u);
+            if(n>5) mask.y=texelFetch(uCoverage,ivec3(pixel,1),0).r;
+            blend=composite(base,count,sorted,mask);
+        } else blend=blendResult[base];
+    }
+    imageStore(uOutput,pixel,vec4(blend.rgb+(1.0-blend.a)*bg,1));
+    imageStore(uMeta,pixel,vec4(blend.a,blend.a>0.0?1.0:0.0,blend.a,1));
+}

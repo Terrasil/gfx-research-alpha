@@ -1,6 +1,17 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(gfx-research-alpha VERSION 3.2.1 LANGUAGES C CXX)
+project(gfx-research-alpha VERSION 7.0.0 LANGUAGES C CXX)
+
+option(GFX_ALPHA_TESTS_ONLY "Build independent CPU tests without gfx-research-base" OFF)
+if(GFX_ALPHA_TESTS_ONLY)
+    enable_testing()
+    foreach(test_name IN ITEMS reference_math publication_tests)
+        add_executable(${test_name} tests/${test_name}.cpp)
+        target_compile_features(${test_name} PRIVATE cxx_std_20)
+        add_test(NAME ${test_name} COMMAND ${test_name})
+    endforeach()
+    return()
+endif()
 
 set(GFX_RESEARCH_BASE_GIT_TAG a419073ff7c5fd781ef52a4ff9fcdb0c67c5275c CACHE STRING "gfx-research-base Git revision")
 set(GFX_RESEARCH_BASE_LOCAL_PATH "" CACHE PATH "Optional local gfx-research-base checkout")
@@ -67,6 +78,9 @@ if(BUILD_TESTING)
     add_executable(gfx-research-alpha-reference-tests tests/reference_math.cpp)
     target_compile_features(gfx-research-alpha-reference-tests PRIVATE cxx_std_20)
     add_test(NAME gfx-research-alpha-reference COMMAND gfx-research-alpha-reference-tests)
+    add_executable(gfx-research-alpha-publication-tests tests/publication_tests.cpp)
+    target_compile_features(gfx-research-alpha-publication-tests PRIVATE cxx_std_20)
+    add_test(NAME gfx-research-alpha-publication COMMAND gfx-research-alpha-publication-tests)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)

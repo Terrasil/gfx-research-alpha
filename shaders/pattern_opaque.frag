@@ -9,7 +9,6 @@ in VS_OUT {
 layout(location = 0) out vec4 outAlbedoRoughness;
 layout(location = 1) out vec4 outNormalValid;
 layout(location = 2) out vec4 outPositionValid;
-layout(location = 3) out vec4 outControl;
 
 layout(binding = 0) uniform sampler2D uBaseTexture;
 
@@ -33,14 +32,7 @@ vec3 proceduralAlbedo(vec3 baseColor, vec3 p, vec2 uv) {
 void main() {
     vec3 textureColor = uUseBaseTexture != 0 ? texture(uBaseTexture, v.uv).rgb : vec3(1.0);
     vec3 albedo = proceduralAlbedo(textureColor * uBaseColor, v.worldPosition, v.uv);
-
     outAlbedoRoughness = vec4(albedo, clamp(uRoughness, 0.02, 1.0));
-    outNormalValid = vec4(normalize(v.worldNormal) * 0.5 + 0.5, 1.0);
+    outNormalValid = vec4(normalize(v.worldNormal) * 0.5 + 0.5, 0.0);
     outPositionValid = vec4(v.worldPosition, 1.0);
-
-    // x = selected raster depth
-    // y = source alpha (1 for opaque)
-    // z = dither threshold (0 for opaque)
-    // w = surface id (0 means opaque)
-    outControl = vec4(gl_FragCoord.z, 1.0, 0.0, 0.0);
 }

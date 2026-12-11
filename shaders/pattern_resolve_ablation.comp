@@ -1,0 +1,124 @@
+#version 460 core
+// Two depth anchors and conditional stochastic residual, no per-ID arrays or sorting.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D uLit;
+layout(binding=1) uniform sampler2D uDepth;
+layout(binding=2) uniform usampler2DArray uCoverage;
+layout(binding=3) uniform sampler2D uPosition;
+layout(binding=4) uniform sampler2D uOpaqueDepth;
+layout(binding=5) uniform sampler2D uHistory;
+layout(rgba16f,binding=0) uniform writeonly image2D uOutput;
+layout(rgba16f,binding=1) uniform writeonly image2D uMeta;
+uniform int uKernel,uHistoryFrames;
+uniform int uAblation;
+int keyID(uint k) {return k==0u?0:64-int(k&63u);}
+bool member(uvec2 m,int id) {return id>0 && id<64 && (m[id>>5]&(1u<<uint(id&31)))!=0u;}
+const int SIDE=14;
+shared vec4 sLit[SIDE*SIDE];
+shared uint sCode[SIDE*SIDE];
+shared float sDepth[SIDE*SIDE];
+shared float sSampleZ[SIDE*SIDE];
+shared uvec2 sMask[SIDE*SIDE];
+shared uint sPair[SIDE*SIDE];
+shared uint groupActive;
+float slope(float a,float b) {return a*b>0.0?(abs(a)<abs(b)?a:b):0.0;}
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy), size=textureSize(uLit,0);
+    bool inside=all(lessThan(p,size));
+    vec4 own=inside?texelFetch(uLit,p,0):vec4(0);
+    uvec2 mask=uvec2(0);
+    if(inside && uKernel>1) mask=uvec2(texelFetch(uCoverage,ivec3(p,0),0).r,texelFetch(uCoverage,ivec3(p,1),0).r);
+    int count=bitCount(mask.x)+bitCount(mask.y);
+    if(gl_LocalInvocationIndex==0u) groupActive=0u;
+    barrier(); if(count>0) atomicOr(groupActive,1u); barrier();
+    if(groupActive==0u) {
+        if(inside) {imageStore(uOutput,p,vec4(own.rgb,1));imageStore(uMeta,p,vec4(0,0,0,1));}
+        return;
+    }
+    ivec2 origin=ivec2(gl_WorkGroupID.xy)*8-3;
+    for(int i=int(gl_LocalInvocationIndex);i<SIDE*SIDE;i+=64) {
+        ivec2 q=origin+ivec2(i%SIDE,i/SIDE);
+        if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,size))) {
+            sLit[i]=vec4(0,0,0,-1);sCode[i]=0u;sMask[i]=uvec2(0);sPair[i]=0u;sDepth[i]=1;sSampleZ[i]=1;continue;
+        }
+        vec4 c=texelFetch(uLit,q,0);sLit[i]=c;
+        sCode[i]=c.a>0.0?uint(max(0,int(texelFetch(uPosition,q,0).a+0.5)-1)):0u;
+        sDepth[i]=texelFetch(uOpaqueDepth,q,0).r;
+        sSampleZ[i]=c.a>0.0?texelFetch(uDepth,q,0).r:1.0;
+        if((sCode[i]>>6)==3u) {
+            sMask[i]=uvec2(texelFetch(uCoverage,ivec3(q,0),0).r,texelFetch(uCoverage,ivec3(q,1),0).r);
+            sPair[i]=(texelFetch(uCoverage,ivec3(q,3),0).r&63u)|((texelFetch(uCoverage,ivec3(q,4),0).r&63u)<<6);
+        } else {sMask[i]=uvec2(0);sPair[i]=0u;}
+    }
+    barrier();
+    if(!inside) return;
+    if(count==0) {imageStore(uOutput,p,vec4(own.rgb,1));imageStore(uMeta,p,vec4(0,0,0,1));return;}
+    uint optical=texelFetch(uCoverage,ivec3(p,2),0).r;
+    float T=optical>=16777216u?0.0:exp2(-float(optical)/4096.0), opacity=1.0-T;
+    uint k0=texelFetch(uCoverage,ivec3(p,3),0).r,k1=texelFetch(uCoverage,ivec3(p,4),0).r;
+    uint pair=(k0&63u)|((k1&63u)<<6);
+    int front=keyID(k0),second=keyID(k1);
+    int center=(int(gl_LocalInvocationID.y)+3)*SIDE+int(gl_LocalInvocationID.x)+3;
+    int ownID=int(sCode[center]&63u);
+    int radius=(uKernel>2&&count>3)?3:2;
+    float bgDepth=sDepth[center];
+    float sx=slope(bgDepth-sDepth[center-1],sDepth[center+1]-bgDepth);
+    float sy=slope(bgDepth-sDepth[center-SIDE],sDepth[center+SIDE]-bgDepth);
+    if(uAblation==5) {sx=0.0;sy=0.0;}
+    vec4 frontSum=vec4(0),secondSum=vec4(0);float fw=0.0,sw=0.0;
+    vec3 tail=vec3(0),tailFallback=vec3(0);float tw=0.0,tfw=0.0;
+    // Two additional approximate anchors, selected in a single streaming pass.
+    // Store scalar candidates only; no dynamically indexed arrays or sort.
+    int id2=0,id3=0;float z2=2.0,z3=2.0,d2=1e30,d3=1e30;
+    vec4 c2=vec4(0),c3=vec4(0);
+    vec3 bg=own.rgb,bgSum=vec3(0),bgBest=vec3(0);float bw=0.0,best=1e30;
+    uvec2 seen=uvec2(0);
+    bool needBg=own.a>0.0 && T>0.00001;
+    for(int dy=-radius;dy<=radius;++dy) for(int dx=-radius;dx<=radius;++dx) {
+        int i=center+dy*SIDE+dx;
+        vec4 c=sLit[i]; if(c.a<0.0) continue;
+        float d=float(dx*dx+dy*dy),w=1.0/(1.0+d);
+        if(c.a==0.0) {
+            if(!needBg) continue;
+            float delta=abs(sDepth[i]-(bgDepth+sx*float(dx)+sy*float(dy)));
+            float score=d+delta*1000000.0;
+            if(score<best) {best=score;bgBest=c.rgb;}
+            if(delta<max(0.000005,0.3*(abs(sx)+abs(sy)))) {bgSum+=w*c.rgb;bw+=w;}
+            continue;
+        }
+        int id=int(sCode[i]&63u),role=int(sCode[i]>>6);
+        if(uAblation!=4 && !member(mask,id)) continue;
+        seen[id>>5]|=1u<<uint(id&31);
+        if(id==front) {frontSum+=w*c;fw+=w;continue;}
+        if(id==second) {secondSum+=w*c;sw+=w;continue;}
+        if(count<=2) continue;
+        // A sample of a different distribution is only a fallback for color;
+        // use actual depth and per-target membership for the next two anchors.
+        float z=sSampleZ[i];
+        if(id==id2) {if(d<d2) {c2=c;d2=d;z2=z;}}
+        else if(id==id3) {if(d<d3) {c3=c;d3=d;z3=z;}}
+        else if(z<z2) {id3=id2;z3=z2;c3=c2;d3=d2;id2=id;z2=z;c2=c;d2=d;}
+        else if(z<z3) {id3=id;z3=z;c3=c;d3=d;}
+        if(z3<z2) {int ti=id2;id2=id3;id3=ti;float tz=z2;z2=z3;z3=tz;float td=d2;d2=d3;d3=td;vec4 tc=c2;c2=c3;c3=tc;}
+        if(role==3 && sPair[i]==pair && all(equal(sMask[i],mask))) {tail+=w*c.rgb;tw+=w;}
+        else {float weight=w*c.a;if(role==3&&sPair[i]==pair) weight*=4.0;tailFallback+=weight*c.rgb;tfw+=weight;}
+    }
+    if(needBg) {if(bw>0.0) bg=bgSum/bw;else if(best<1e29) bg=bgBest;}
+    vec4 a=ownID==front&&own.a>0.0?own:(fw>0.0?frontSum/fw:vec4(0));
+    vec4 b=ownID==second&&own.a>0.0?own:(sw>0.0?secondSum/sw:vec4(0));
+    vec3 tailColor=tw>0.0?tail/tw:(tfw>0.0?tailFallback/tfw:(b.a>0.0?b.rgb:(a.a>0.0?a.rgb:bg)));
+    if(uAblation==1) {b=vec4(0);c2=vec4(0);c3=vec4(0);}
+    if(uAblation==2) {c2=vec4(0);c3=vec4(0);}
+    if(count==1 && a.a>0.0) a.a=opacity;
+    float w0=min(a.a,opacity),w1=min((1.0-w0)*b.a,max(0.0,opacity-w0));
+    float w2=min(max(0.0,1.0-w0-w1)*c2.a,max(0.0,opacity-w0-w1));
+    float w3=min(max(0.0,1.0-w0-w1-w2)*c3.a,max(0.0,opacity-w0-w1-w2));
+    float residual=max(0.0,opacity-w0-w1-w2-w3);
+    if(uAblation==3) tailColor=bg;
+
+    if(a.a==0.0 && b.a>0.0 && count==2) {w1=opacity;residual=0.0;}
+    vec3 result=w0*a.rgb+w1*b.rgb+w2*c2.rgb+w3*c3.rgb+residual*tailColor+T*bg;
+    if(uHistoryFrames>0) result=mix(result,texelFetch(uHistory,p,0).rgb,float(uHistoryFrames)/float(uHistoryFrames+1));
+    imageStore(uOutput,p,vec4(result,1));
+    imageStore(uMeta,p,vec4(opacity,float(bitCount(seen.x)+bitCount(seen.y))/float(count),float(count)/63.0,1));
+}

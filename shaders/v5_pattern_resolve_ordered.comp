@@ -1,0 +1,123 @@
+#version 460 core
+// Sliding reconstruction from a single spatially interleaved G-buffer.
+// Coverage is evaluated at the target pixel, not at a tile center.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D uLit;
+layout(binding=1) uniform sampler2D uDepth;
+layout(binding=2) uniform usampler2DArray uCoverage;
+layout(binding=3) uniform sampler2D uPosition;
+layout(binding=4) uniform sampler2D uOpaqueDepth;
+layout(binding=5) uniform sampler2D uHistory;
+layout(rgba16f,binding=0) uniform writeonly image2D uOutput;
+layout(rgba16f,binding=1) uniform writeonly image2D uMeta;
+uniform int uKernel,uHistoryFrames;
+int sideForCount(int c) { return c<4?2:c<9?3:c<16?4:c<25?5:c<36?6:c<49?7:8; }
+bool member(uvec2 m,int id) { return id>0 && id<64 && (m[id>>5]&(1u<<uint(id&31)))!=0u; }
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy), size=textureSize(uLit,0);
+    if(any(greaterThanEqual(p,size))) return;
+    vec4 own=texelFetch(uLit,p,0);
+    uvec2 mask=uvec2(0);
+    if(uKernel>1) mask=uvec2(texelFetch(uCoverage,ivec3(p,0),0).r,texelFetch(uCoverage,ivec3(p,1),0).r);
+    int count=bitCount(mask.x)+bitCount(mask.y);
+    if(count==0) {
+        imageStore(uOutput,p,vec4(own.rgb,1));
+        imageStore(uMeta,p,vec4(0,0,0,1)); return;
+    }
+    uint optical=texelFetch(uCoverage,ivec3(p,2),0).r;
+    float trans=optical>=16777216u?0.0:exp2(-float(optical)/4096.0);
+    float opacity=1.0-trans;
+    int n=min(uKernel,sideForCount(count));
+    // Larger search only when locally oversubscribed, not merely because the user selected a large kernel.
+    int radius=max(n-1,sideForCount(count)-1);
+    if(count>n*n-1) radius=min(10,max(radius,n+1));
+    const bool ordered=true;
+    float bgDepth=texelFetch(uOpaqueDepth,p,0).r;
+    vec3 bg=own.rgb, bgSum=vec3(0); float bgWeight=0.0;
+    vec3 fallbackBg=vec3(0); float bestBg=1e30;
+    vec3 sum=vec3(0); float total=0.0;
+    // The ordered mode uses one closest sample per covered surface. Weighted mode
+    // uses a continuous spatial estimator, with no per-surface arrays or sorting.
+    vec4 layers[64]; float z[64]; float dist[64]; int ids[64]; int found=0;
+    uvec2 seen=uvec2(0);
+    // Scan a sliding neighborhood. All reads are restricted to actual target coverage.
+    for(int dy=-radius;dy<=radius;++dy) for(int dx=-radius;dx<=radius;++dx) {
+        ivec2 q=p+ivec2(dx,dy);
+        if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,size))) continue;
+        vec4 c=texelFetch(uLit,q,0);
+        float d=float(dx*dx+dy*dy);
+        float spatial=1.0/(1.0+d);
+        if(c.a<=0.0) {
+            if(own.a<=0.0) continue; // exact background already available
+            float zd=texelFetch(uOpaqueDepth,q,0).r;
+            float delta=abs(zd-bgDepth);
+            float score=d+delta*100000.0;
+            if(score<bestBg) { bestBg=score;fallbackBg=c.rgb; }
+            // Approximate depth-aware interpolation. Keep sharp background depth edges.
+            float w=spatial/(1.0+delta*40000.0);
+            bgSum+=c.rgb*w;bgWeight+=w;
+            continue;
+        }
+        int id=int(texelFetch(uPosition,q,0).a+0.5)-1;
+        if(!member(mask,id)) continue;
+        uint bit=1u<<uint(id&31);int word=id>>5;
+        bool fresh=(seen[word]&bit)==0u;
+        if(ordered) {
+            float depth=texelFetch(uDepth,q,0).r;
+            if(fresh) { ids[found++]=id;dist[id]=1e30; }
+            if(d<dist[id]) { dist[id]=d;layers[id]=c;z[id]=depth; }
+        } else {
+            // Equal allocation in homogeneous regions; spatial interpolation reduces tile seams.
+            // Density correction compensates for smaller/larger local layer sets near silhouettes.
+            uvec2 qm=uvec2(texelFetch(uCoverage,ivec3(q,0),0).r,texelFetch(uCoverage,ivec3(q,1),0).r);
+            int qc=bitCount(qm.x)+bitCount(qm.y), qn=min(uKernel,sideForCount(qc));
+            float invDensity=qc<=qn*qn-1?float(qn*qn):float(qc*qn*qn)/float(qn*qn-1);
+            float w=spatial*c.a*invDensity;
+            sum+=c.rgb*w;total+=w;
+        }
+        if(fresh) { seen[word]|=bit; if(!ordered) ++found; }
+    }
+    if(own.a>0.0) {
+        if(bgWeight>0.0) bg=bgSum/bgWeight;
+        else if(bestBg<1e29) bg=fallbackBg;
+        // If no background sample exists in this finite footprint, do not claim exact reconstruction.
+        else {
+            float nearest=1e30;
+            for(int dy=-2*radius;dy<=2*radius;++dy) for(int dx=-2*radius;dx<=2*radius;++dx) {
+                ivec2 q=p+ivec2(dx,dy);
+                if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,size))) continue;
+                vec4 c=texelFetch(uLit,q,0); if(c.a>0.0) continue;
+                float score=float(dx*dx+dy*dy)+abs(texelFetch(uOpaqueDepth,q,0).r-bgDepth)*100000.0;
+                if(score<nearest) {nearest=score;bg=c.rgb;}
+            }
+        }
+    }
+    vec3 result=bg;
+    if(ordered && found>0) {
+        // Sort only represented layers, then place the unobserved optical thickness
+        // behind them with a conservative color estimate. Exact total T is preserved.
+        float remain=1.0; vec3 premul=vec3(0);vec3 mean=vec3(0);float mass=0.0;
+        for(int i=0;i<found;++i) {
+            int best=i;
+            for(int j=i+1;j<found;++j) if(z[ids[j]]<z[ids[best]]) best=j;
+            int id=ids[best];ids[best]=ids[i];ids[i]=id;
+            vec4 c=layers[id];float a=clamp(c.a,0.0,1.0);
+            premul+=remain*a*c.rgb;remain*=1.0-a;mean+=a*c.rgb;mass+=a;
+            if(remain<0.001 && opacity>0.999) break;
+        }
+        float represented=1.0-remain;
+        // Neighbor alpha can differ from target alpha: cap the represented opacity.
+        if(represented>opacity && represented>0.0) premul*=opacity/represented;
+        float tail=max(0.0,opacity-represented);
+        if(mass>0.0) premul+=tail*mean/mass;
+        result=premul+trans*bg;
+    } else if(!ordered && total>0.0) result=(sum/total)*opacity+trans*bg;
+    // Missing all samples (subpixel object) is a real information loss. Record it in meta.g.
+    float completeness=float(found)/float(count);
+    if(uHistoryFrames>0) {
+        vec3 history=texelFetch(uHistory,p,0).rgb;
+        result=mix(result,history,float(uHistoryFrames)/float(uHistoryFrames+1));
+    }
+    imageStore(uOutput,p,vec4(result,1));
+    imageStore(uMeta,p,vec4(opacity,completeness,float(count)/63.0,1));
+}

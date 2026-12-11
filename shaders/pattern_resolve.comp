@@ -1,0 +1,89 @@
+#version 460 core
+// Shared sliding gather for unordered alpha-weighted reconstruction.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D uLit;
+layout(binding=2) uniform usampler2DArray uCoverage;
+layout(binding=3) uniform sampler2D uPosition;
+layout(binding=4) uniform sampler2D uOpaqueDepth;
+layout(binding=5) uniform sampler2D uHistory;
+layout(rgba16f,binding=0) uniform writeonly image2D uOutput;
+layout(rgba16f,binding=1) uniform writeonly image2D uMeta;
+uniform int uKernel,uHistoryFrames;
+int sideForCount(int c) { return c<4?2:c<9?3:c<16?4:c<25?5:c<36?6:c<49?7:8; }
+bool member(uvec2 m,int id) {return id>0 && id<64 && (m[id>>5]&(1u<<uint(id&31)))!=0u;}
+const int SIDE=24; // max radius 8, group 8x8, 13.5 KiB shared data
+shared vec4 sLit[SIDE*SIDE];
+shared uint sID[SIDE*SIDE];
+shared float sDepth[SIDE*SIDE];
+shared uint groupRadius;
+float slope(float a,float b) {return a*b>0.0?(abs(a)<abs(b)?a:b):0.0;}
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy), size=textureSize(uLit,0);
+    bool inside=all(lessThan(p,size));
+    vec4 own=inside?texelFetch(uLit,p,0):vec4(0);
+    uvec2 mask=uvec2(0);
+    if(inside&&uKernel>1) mask=uvec2(texelFetch(uCoverage,ivec3(p,0),0).r,texelFetch(uCoverage,ivec3(p,1),0).r);
+    int count=bitCount(mask.x)+bitCount(mask.y);
+    int n=min(uKernel,sideForCount(count));
+    int radius=count>0?max(n-1,sideForCount(count)-1):0;
+    if(count>n*n-1) radius=min(8,max(radius,n+1));
+    if(gl_LocalInvocationIndex==0u) groupRadius=0u;
+    barrier();if(radius>0) atomicMax(groupRadius,uint(radius));barrier();
+    if(groupRadius==0u) {
+        if(inside){imageStore(uOutput,p,vec4(own.rgb,1));imageStore(uMeta,p,vec4(0,0,0,1));}return;
+    }
+    int r=int(groupRadius),side=8+2*r;
+    ivec2 origin=ivec2(gl_WorkGroupID.xy)*8-r;
+    for(int i=int(gl_LocalInvocationIndex);i<side*side;i+=64) {
+        ivec2 q=origin+ivec2(i%side,i/side);
+        if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,size))) {sLit[i]=vec4(0,0,0,-1);sID[i]=0u;sDepth[i]=1;continue;}
+        vec4 c=texelFetch(uLit,q,0);sLit[i]=c;
+        sID[i]=c.a>0.0?uint(max(0,int(texelFetch(uPosition,q,0).a+0.5)-1)):0u;
+        sDepth[i]=texelFetch(uOpaqueDepth,q,0).r;
+    }
+    barrier();
+    if(!inside)return;
+    if(count==0){imageStore(uOutput,p,vec4(own.rgb,1));imageStore(uMeta,p,vec4(0,0,0,1));return;}
+    uint optical=texelFetch(uCoverage,ivec3(p,2),0).r;
+    float T=optical>=16777216u?0.0:exp2(-float(optical)/4096.0),opacity=1.0-T;
+    int center=(int(gl_LocalInvocationID.y)+r)*side+int(gl_LocalInvocationID.x)+r;
+    float bgDepth=sDepth[center],sx=slope(bgDepth-sDepth[center-1],sDepth[center+1]-bgDepth),sy=slope(bgDepth-sDepth[center-side],sDepth[center+side]-bgDepth);
+    vec3 bg=own.rgb,bgSum=vec3(0),bestBg=vec3(0),sum=vec3(0);float bw=0.0,best=1e30,total=0.0;
+    uvec2 seen=uvec2(0);
+    bool needBg=own.a>0.0&&T>0.00001;
+    // Visit successive rings. A layer contributes once, using its nearest
+    // available sample, not once per texel (which biased the old estimator).
+    for(int ring=0;ring<=radius;++ring) {
+      int edge=2*ring;
+      int steps=ring==0?1:8*ring;
+      for(int k=0;k<steps;++k) {
+        ivec2 off=ivec2(0);
+        if(ring>0) {
+            if(k<edge)off=ivec2(-ring+k,-ring);
+            else if(k<2*edge)off=ivec2(ring,-ring+k-edge);
+            else if(k<3*edge)off=ivec2(ring-(k-2*edge),ring);
+            else off=ivec2(-ring,ring-(k-3*edge));
+        }
+        int dx=off.x,dy=off.y;
+        int i=center+dy*side+dx;vec4 c=sLit[i];if(c.a<0.0)continue;
+        float d=float(dx*dx+dy*dy);
+        if(c.a==0.0) {
+            if(!needBg)continue;
+            float w=1.0/(1.0+d);
+            float delta=abs(sDepth[i]-(bgDepth+sx*float(dx)+sy*float(dy)));
+            float score=d+delta*1000000.0;if(score<best){best=score;bestBg=c.rgb;}
+            if(delta<max(0.000005,0.3*(abs(sx)+abs(sy)))){bgSum+=w*c.rgb;bw+=w;}continue;
+        }
+        int id=int(sID[i]);if(!member(mask,id))continue;
+        uint bit=1u<<uint(id&31);int word=id>>5;
+        if((seen[word]&bit)!=0u)continue;
+        seen[word]|=bit;sum+=c.a*c.rgb;total+=c.a;
+      }
+      if(all(equal(seen,mask))&&(!needBg||bw>0.0))break;
+    }
+    if(needBg) {if(bw>0.0)bg=bgSum/bw;else if(best<1e29)bg=bestBg;}
+    vec3 result=total>0.0?(sum/total)*opacity+T*bg:bg;
+    if(uHistoryFrames>0)result=mix(result,texelFetch(uHistory,p,0).rgb,float(uHistoryFrames)/float(uHistoryFrames+1));
+    imageStore(uOutput,p,vec4(result,1));
+    imageStore(uMeta,p,vec4(opacity,float(bitCount(seen.x)+bitCount(seen.y))/float(count),float(count)/63.0,1));
+}

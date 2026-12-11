@@ -1,0 +1,7 @@
+#version 460 core
+// Deliberately simple reconstruction baseline, not a published algorithm.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0) uniform sampler2D uLit;
+layout(rgba16f,binding=0) uniform writeonly image2D uOutput;
+layout(rgba16f,binding=1) uniform writeonly image2D uMeta;
+void main(){ivec2 p=ivec2(gl_GlobalInvocationID.xy),size=textureSize(uLit,0);if(any(greaterThanEqual(p,size)))return;vec4 own=texelFetch(uLit,p,0);vec4 sum=vec4(0);int count=0;for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){ivec2 q=p+ivec2(x,y);if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,size)))continue;sum+=texelFetch(uLit,q,0);++count;}vec4 avg=sum/float(count);imageStore(uOutput,p,vec4(avg.a>0?avg.rgb:own.rgb,1));imageStore(uMeta,p,vec4(avg.a,0,0,1));}

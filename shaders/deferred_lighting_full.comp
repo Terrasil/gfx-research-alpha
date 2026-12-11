@@ -60,7 +60,8 @@ void main() {
     if (positionData.a < 0.5) return;
 
     vec4 albedoData = texelFetch(uAlbedo, pixel, 0);
-    vec3 normal = texelFetch(uNormal, pixel, 0).rgb * 2.0 - 1.0;
+    vec4 normalData = texelFetch(uNormal, pixel, 0);
+    vec3 normal = normalData.rgb * 2.0 - 1.0;
     vec3 color = shade(albedoData.rgb, normal, positionData.xyz, albedoData.a);
-    imageStore(uOutput, pixel, vec4(color, 1.0));
+    imageStore(uOutput, pixel, vec4(color, normalData.a));
 }
