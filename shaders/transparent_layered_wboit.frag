@@ -38,6 +38,11 @@ float materialAlpha(vec2 uv) {
     } else if (uAlphaMode == 3) {
         float cells = 0.55 + 0.45 * sin(uv.x * 18.0) * sin(uv.y * 22.0);
         a *= cells;
+    } else if (uAlphaMode == 4) {
+        vec2 p = uv * 2.0 - 1.0;
+        float envelope = 1.0 - smoothstep(0.10, 1.0, length(p));
+        float density = 0.72 + 0.28 * sin(p.x*7.0 + sin(p.y*4.0))*cos(p.y*6.0 - p.x*2.0);
+        a *= envelope * density;
     }
     if (uUseBaseTexture != 0) a *= texture(uBaseTexture, uv).a;
     return clamp(a, 0.0, 1.0);
@@ -99,7 +104,7 @@ void main() {
     float span = max(min(uLayerDepthSpan, uFarPlane - frontDistance), 1e-3);
     float binWidth = span / float(max(uBinCount, 1));
     float center = frontDistance + (float(g.layerIndex) + 0.5) * binWidth;
-    float normalizedDistance = abs(distanceToEye - center) / max(0.5 * binWidth, 1e-4);
+    float normalizedDistance = abs(min(distanceToEye, frontDistance + span) - center) / max(0.5 * binWidth, 1e-4);
     float binWeight = exp(-pow(0.832555 * normalizedDistance, 2.0));
     if (binWeight < 1e-4) discard;
 

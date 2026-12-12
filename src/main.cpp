@@ -1,8 +1,12 @@
 #include "experiment_gpu_timer.hpp"
 #include "publication_plan.hpp"
 #include "publication_metrics.hpp"
+#include "overdraw_preview.hpp"
 
 #include <chrono>
+#include <bit>
+#include <functional>
+#include <type_traits>
 #include <stdexcept>
 #include <gfx/alpha/layered_wboit_target.hpp>
 #include <gfx/alpha/textured_obj_scene.hpp>
@@ -51,7 +55,7 @@ namespace {
         METHOD_WBOIT, METHOD_LAYERED_WBOIT, METHOD_CLASSIC_FORWARD_ALPHA, METHOD_SORTED_FORWARD_ALPHA,
         METHOD_RAW_DITHER, METHOD_DEPTH_PEEL_REFERENCE, METHOD_STOCHASTIC_SINGLE, METHOD_HYBRID_TWO, METHOD_DEFERRED_SCREEN, METHOD_DEFERRED_STOCHASTIC, METHOD_DEFERRED_SCREEN_FILTER, METHOD_DEFERRED_STOCHASTIC_FILTER };
     static_assert(METHOD_PATTERN_SORTED==2 && METHOD_DEPTH_PEEL_REFERENCE==11 && METHOD_STOCHASTIC_SINGLE==12 && METHOD_HYBRID_TWO==13);
-    constexpr std::array<const char*, 18> METHOD_LABELS = {"Adaptive WPDT weighted", "Adaptive WPDT weighted temporal", "Depth-anchored WPDT", "Depth-anchored WPDT temporal", "Depth-binned WPDT", "Depth-binned WPDT temporal", "Weighted blended OIT", "Layered weighted OIT (8 bins)", "Fixed-order forward", "Object-sorted forward", "Screen-door transparency", "Depth peeling reference (24)", "Stochastic transparency (1 sample)", "Hybrid 2 peels + WBOIT", "Deferred screen-door", "Deferred stochastic (1 sample)", "Deferred screen-door + 3x3 filter", "Deferred stochastic + 3x3 filter"};
+    constexpr std::array<const char*, 18> METHOD_LABELS = {"Adaptive WPDT weighted", "Adaptive WPDT weighted temporal", "Depth-anchored WPDT", "Depth-anchored WPDT temporal", "Depth-binned WPDT", "Depth-binned WPDT temporal", "Weighted blended OIT", "Layered weighted OIT (8 bins)", "Fixed-order forward", "Object-sorted forward", "Screen-door transparency", "Depth peeling reference (24/64)", "Stochastic transparency (1 sample)", "Hybrid 2 peels + WBOIT", "Deferred screen-door", "Deferred stochastic (1 sample)", "Deferred screen-door + 3x3 filter", "Deferred stochastic + 3x3 filter"};
     constexpr std::array<const char*, 18> METHOD_IDS = {"awpdt-weighted", "awpdt-weighted-temporal", "dawpdt", "dawpdt-temporal", "dbwpdt", "dbwpdt-temporal", "wboit", "layered-wboit-8", "forward-fixed", "forward-sorted", "raw-dither", "depth-peel-24", "stochastic-single", "hybrid-2-wboit", "deferred-screen", "deferred-stochastic", "deferred-screen-filter", "deferred-stochastic-filter"};
     constexpr int MAX_TRANSPARENT_LAYERS = 24;
     constexpr int REFERENCE_PEEL_LAYERS = 24;
@@ -62,21 +66,21 @@ namespace {
     bool rawDeferredDither(int m){return m==METHOD_DEFERRED_SCREEN||m==METHOD_DEFERRED_STOCHASTIC;}
     bool temporalMethod(int m) { return patternMethod(m) && (m & 1); }
 
-    constexpr std::array<const char*, 4> ALPHA_MODE_LABELS = {
+    constexpr std::array<const char*, 5> ALPHA_MODE_LABELS = {
         "Constant",
         "Horizontal gradient",
         "Leaf-like cutout",
-        "High-frequency field"
+        "High-frequency field", "Soft smoke field"
     };
 
-    constexpr std::array<const char*, 4> ALPHA_MODE_IDS = {
+    constexpr std::array<const char*, 5> ALPHA_MODE_IDS = {
         "constant",
         "gradient",
         "leaf",
-        "high-frequency"
+        "high-frequency", "soft-smoke"
     };
 
-    constexpr std::array<const char*, 9> TRANSPARENT_GEOMETRY_LABELS = {
+    constexpr std::array<const char*, 16> TRANSPARENT_GEOMETRY_LABELS = {
         "Glass panel",
         "Sphere",
         "Leaf card",
@@ -85,10 +89,12 @@ namespace {
         "Angled plates",
         "Layer stack",
         "Intersecting stack",
-        "Thin card stack"
+        "Thin card stack",
+        "Intersecting spheres", "Intersecting dragon / Suzanne / teapot", "Rabbit and glass spheres",
+        "Smoke-like translucent cards", "Dense foliage", "Mixed meshes and smoke", "Parallel sorting validation"
     };
 
-    constexpr std::array<const char*, 9> TRANSPARENT_GEOMETRY_IDS = {
+    constexpr std::array<const char*, 16> TRANSPARENT_GEOMETRY_IDS = {
         "panel",
         "sphere",
         "leaf-card",
@@ -97,7 +103,9 @@ namespace {
         "angled-plates",
         "layer-stack",
         "intersecting-stack",
-        "thin-card-stack"
+        "thin-card-stack",
+        "intersecting-spheres", "intersecting-models", "rabbit-spheres",
+        "smoke-cards", "dense-foliage", "models-smoke", "parallel-validation"
     };
 
     constexpr glm::vec3 SPONZA_GROUND_POSITION = {0.0f, 0.0f, 0.0f};
@@ -133,6 +141,7 @@ namespace {
         std::string experiment="legacy";
         int camera=0,sequence=0,ablation=0;
         bool sponza=true;
+        int ao=0;
     };
     struct TimingStats {
         double mean = 0.0;
@@ -431,6 +440,7 @@ namespace {
             dragonLoaded_ = dragon_.load(gfx::research::model_path(gfx::research::ModelAsset::Dragon));
             suzanneLoaded_ = suzanne_.load(gfx::research::model_path(gfx::research::ModelAsset::Suzanne));
             teapotLoaded_ = teapot_.load(gfx::research::model_path(gfx::research::ModelAsset::Teapot));
+            if(std::filesystem::exists(root_/"assets/bunny.obj")) bunnyLoaded_=bunny_.load(root_/"assets/bunny.obj");
             curtainTextureLoaded_ = curtainTexture_.load(gfx::research::asset_path("models/textures/sponza_curtain_blue_diff.tga"), true, true);
             foliageTextureLoaded_ = foliageTexture_.load(gfx::research::asset_path("models/textures/vase_plant.tga"), true, true);
 
@@ -454,6 +464,7 @@ namespace {
             renderWidth_=width; renderHeight_=height;
         }
         void on_shutdown() override {
+            if(aoMap_) {glDeleteTextures(1,&aoMap_);aoMap_=0;}
             if (coverageMask_) glDeleteTextures(1,&coverageMask_);
             if (historyTexture_) glDeleteTextures(1,&historyTexture_);
             if (benchmarkQuery_) glDeleteQueries(1,&benchmarkQuery_);
@@ -471,7 +482,8 @@ namespace {
                 const F files[]={{S::Compute,root_/path}}; return shader.load(files);
             };
             const F layeredFiles[]={{S::Vertex,root_/"shaders/scene.vert"},{S::Geometry,root_/"shaders/layered_wboit.geom"},{S::Fragment,root_/"shaders/transparent_layered_wboit.frag"}};
-            return graphics(opaqueShader_,"shaders/scene.vert","shaders/opaque_gbuffer.frag")
+            return graphics(overdrawShader_,"shaders/scene.vert","shaders/overdraw.frag")
+                && graphics(opaqueShader_,"shaders/scene.vert","shaders/opaque_gbuffer.frag")
                 && graphics(patternOpaqueShader_,"shaders/scene.vert","shaders/pattern_opaque.frag")
                 && graphics(patternCaptureShader_,"shaders/scene.vert","shaders/pattern_capture.frag")
                 && graphics(patternCoverageShader_,"shaders/scene.vert","shaders/pattern_coverage.frag")
@@ -487,6 +499,7 @@ namespace {
                 && graphics(hybridResolveShader_,"shaders/fullscreen.vert","shaders/hybrid_resolve.frag")
                 && compute(patternBinnedShader_,"shaders/pattern_resolve_binned.comp")
                 && compute(deferredLightingShader_,"shaders/deferred_lighting_full.comp")
+                && compute(ssaoLightingShader_,"shaders/deferred_lighting_ssao.comp")
                 && graphics(rawDitherShader_,"shaders/scene.vert","shaders/raw_dither.frag")
                 && graphics(layeredSupportShader_,"shaders/scene.vert","shaders/layered_wboit_support.frag")
                 && graphics(forwardShader_,"shaders/scene.vert","shaders/forward_reference.frag")
@@ -502,8 +515,10 @@ namespace {
         }
         bool createTargets(int width,int height) {
             if (width<=0 || height<=0) return false;
+            if(aoMap_) {glDeleteTextures(1,&aoMap_);aoMap_=0;}
             const gfx::research::ColorAttachmentDesc gbuffer[]={{GL_RGBA16F,GL_NEAREST,GL_NEAREST},{GL_RGBA16F,GL_NEAREST,GL_NEAREST},{GL_RGBA16F,GL_NEAREST,GL_NEAREST}};
             const gfx::research::ColorAttachmentDesc hdr[]={{GL_RGBA16F,GL_NEAREST,GL_NEAREST}};
+            const gfx::research::ColorAttachmentDesc peelAccum[]={{GL_RGBA16F,GL_NEAREST,GL_NEAREST},{GL_R32F,GL_NEAREST,GL_NEAREST}};
             const gfx::research::ColorAttachmentDesc support[]={{GL_R32F,GL_NEAREST,GL_NEAREST},{GL_RGBA8,GL_NEAREST,GL_NEAREST}};
             const gfx::research::ColorAttachmentDesc result[]={{GL_RGBA16F,GL_NEAREST,GL_NEAREST},{GL_RGBA16F,GL_NEAREST,GL_NEAREST}};
             if (coverageMask_) { glDeleteTextures(1,&coverageMask_); coverageMask_=0; }
@@ -517,7 +532,7 @@ namespace {
                 && referenceTarget_.create(width,height,hdr,false)
                 && depthPeelA_.create(width,height,hdr,true,GL_DEPTH_COMPONENT32F)
                 && depthPeelB_.create(width,height,hdr,true,GL_DEPTH_COMPONENT32F)
-                && depthPeelAccum_.create(width,height,hdr,false)
+                && depthPeelAccum_.create(width,height,peelAccum,false)
                 && wboitTarget_.create(width,height) && layeredWboitTarget_.create(width,height);
         }
         void ensureCoverageMask() {
@@ -601,7 +616,7 @@ namespace {
                 shader.set_int("uPattern", 0);
                 sponza_.draw(shader);
             }
-            if (dragonLoaded_) {
+            if (dragonLoaded_ && transparentGeometry_<9) {
                 drawOpaqueModel(
                     shader,
                     dragon_,
@@ -612,7 +627,7 @@ namespace {
                     viewProjection
                 );
             }
-            if (suzanneLoaded_) {
+            if (suzanneLoaded_ && transparentGeometry_<9) {
                 drawOpaqueModel(
                     shader,
                     suzanne_,
@@ -623,7 +638,7 @@ namespace {
                     viewProjection
                 );
             }
-            if (teapotLoaded_) {
+            if (teapotLoaded_ && transparentGeometry_<9) {
                 drawOpaqueModel(
                     shader,
                     teapot_,
@@ -637,18 +652,26 @@ namespace {
         }
 
         template<typename DrawFn>
-        void drawTransparentObjects(gfx::research::Shader& shader, const glm::mat4& viewProjection, DrawFn&& draw, const int onlyObject = -1) {
+        void drawTransparentObjects(gfx::research::Shader& shader, const glm::mat4& viewProjection, DrawFn&& draw, const int onlyObject = -1, bool sorted = false) {
+            struct Pending { float depth; std::function<void()> execute; };
+            std::vector<Pending> pending;
+            if(sorted) pending.reserve(32);
             int objectIndex = 0;
             int nextSlot = 1;
-            const auto submit = [&](const gfx::research::Mesh& mesh, glm::mat4 model, glm::vec3 color, float roughness, float alpha, int alphaMode, const gfx::research::Texture2D* texture, unsigned int ditherSeed) {
+            const auto submit = [&](const auto& mesh, glm::mat4 model, glm::vec3 color, float roughness, float alpha, int alphaMode, const gfx::research::Texture2D* texture, unsigned int ditherSeed) {
                 const int currentObject = objectIndex++;
-                const bool dual = &mesh == &sphere_;
+                constexpr bool isModel=std::is_same_v<std::remove_cvref_t<decltype(mesh)>,gfx::research::Model>;
+                bool dual=true;
+                glm::vec3 localCenter(0.f);
+                if constexpr(isModel) localCenter=(mesh.bounds_min()+mesh.bounds_max())*.5f;
+                else dual=&mesh==&sphere_;
                 const int slot = nextSlot;
                 nextSlot += dual ? 2 : 1;
-                const bool pattern = &shader == &patternCaptureShader_ || &shader == &patternCoverageShader_ || &shader == &patternDepthCaptureShader_ || &shader == &patternDepthCoverageShader_;
+                const bool pattern = &shader == &patternCaptureShader_ || &shader == &patternCoverageShader_ || &shader == &patternDepthCaptureShader_ || &shader == &patternDepthCoverageShader_ || &shader == &overdrawShader_;
                 // No object is discarded on kernel overflow.
                 if (onlyObject >= 0 && currentObject != onlyObject) return;
                 model = glm::translate(glm::mat4(1.0f), transparentMotionOffset_) * model;
+                auto execute=[&, meshPtr=&mesh, model, color, roughness, alpha, alphaMode, texture, ditherSeed, currentObject, slot, dual, pattern]() {
                 setObjectUniforms(shader, model, viewProjection, color, roughness, alpha, alphaMode);
                 if (pattern) {
                     shader.set_int("uKernel", kernel_);
@@ -663,7 +686,12 @@ namespace {
                 if (useTexture) {
                     texture->bind(3);
                 }
-                draw(mesh);
+                draw(*meshPtr);
+                };
+                if(sorted) {
+                    const float depth=(viewProjection*model*glm::vec4(localCenter,1.f)).w;
+                    pending.push_back({depth,std::move(execute)});
+                } else execute();
             };
 
             const auto verticalCard = [&](const glm::vec3& position, const glm::vec2& size, const float yawAroundY, const glm::vec3& color, const float roughness, const float alpha, const int alphaMode, const gfx::research::Texture2D* texture, unsigned int ditherSeed) {
@@ -723,7 +751,7 @@ namespace {
                 verticalCard({1.12f, 1.32f, -0.36f}, {1.05f, 1.35f}, 1.57079632679f, {1.00f, 0.24f, 0.00f}, 0.24f, alpha_, alphaMode_, curtain, 153u);
             }
 
-            if (transparentGeometry_ >= 6) {
+            if (transparentGeometry_ >= 6 && transparentGeometry_ <= 8) {
                 const int count = std::clamp(transparentLayers_, 1, MAX_TRANSPARENT_LAYERS);
                 const float half = 0.5f * static_cast<float>(count - 1);
                 for (int i = count - 1; i >= 0; --i) {
@@ -747,56 +775,82 @@ namespace {
                     );
                 }
             }
-        }
-
-        std::vector<glm::vec3> transparentObjectCenters() const {
-            std::vector<glm::vec3> centers;
-            if (transparentGeometry_ == 0 || transparentGeometry_ == 4) centers.push_back({1.45f, 1.45f, 0.04f});
-            if (transparentGeometry_ == 1 || transparentGeometry_ == 4) centers.push_back({1.60f, 1.30f, 0.02f});
-            if (transparentGeometry_ == 2 || transparentGeometry_ == 4) centers.push_back({1.10f, 1.30f, -0.85f});
-            if (transparentGeometry_ == 3) {
-                centers.push_back({2.05f, 1.35f, 0.22f});
-                centers.push_back({1.30f, 1.35f, -0.10f});
+            // All new test scenes share the same submission path, materials and IDs.
+            const auto ellipsoid=[&](glm::vec3 center,glm::vec3 radius,glm::vec3 color,float a,float rough=.18f,float tilt=0.f){
+                auto m=glm::translate(glm::mat4(1.f),center);
+                m=glm::rotate(m,tilt,glm::vec3(1.f,0.f,0.f));
+                m=glm::scale(m,radius);
+                submit(sphere_,m,color,rough,a,0,nullptr,0u);
+            };
+            const auto transparentModel=[&](const gfx::research::Model& asset,glm::vec3 ground,float size,float yaw,glm::vec3 color,float a){
+                submit(asset,fittedModelTransform(asset,ground,size,yaw),color,.24f,a,0,nullptr,0u);
+            };
+            const auto smoke=[&](int count,float size,float a){
+                for(int i=0;i<count;++i){
+                    const float fi=float(i), t=(fi+.5f)/float(count);
+                    // Fixed, reproducible soft sprites in an ellipsoidal cloud.
+                    const glm::vec3 center(1.45f+.75f*(t-.5f),1.25f+.42f*std::sin(fi*2.399963f),.68f*std::cos(fi*2.399963f));
+                    const glm::vec3 dir=camera_.position()-center;
+                    const float yaw=std::atan2(dir.x,dir.z);
+                    const float scale=size*(.78f+.30f*(.5f+.5f*std::sin(fi*1.71f)));
+                    verticalCard(center,{scale,scale},yaw,{.60f+.17f*t,.69f+.10f*t,.78f-.10f*t},.86f,a,4,nullptr,0u);
+                }
+            };
+            if(transparentGeometry_==9){
+                ellipsoid({1.55f,1.30f,.38f},{.70f,.70f,.70f},{.13f,.80f,.98f},alpha_);
+                ellipsoid({1.28f,1.36f,-.35f},{.72f,.72f,.72f},{.98f,.32f,.16f},alpha_);
+                ellipsoid({1.80f,1.55f,-.04f},{.52f,.52f,.52f},{.44f,.98f,.23f},alpha_);
+                ellipsoid({1.08f,.95f,.06f},{.56f,.56f,.56f},{.78f,.23f,.90f},alpha_);
             }
-            if (transparentGeometry_ == 4) {
-                centers.push_back({1.78f, 1.18f, 0.42f});
-                centers.push_back({1.18f, 1.34f, -0.34f});
-                for (int i = 0; i < 5; ++i) {
-                    centers.push_back({
-                        1.15f + 0.32f * static_cast<float>(i % 2),
-                        0.82f + 0.42f * static_cast<float>(i),
-                        -0.85f - 0.22f * static_cast<float>(i)
-                    });
+            if(transparentGeometry_==10 || transparentGeometry_==14){
+                if(dragonLoaded_)transparentModel(dragon_,{1.45f,.68f,.20f},1.60f,1.0f,{.14f,.83f,.80f},alpha_);
+                if(suzanneLoaded_)transparentModel(suzanne_,{1.67f,.83f,-.40f},1.25f,-.5f,{.94f,.30f,.15f},alpha_);
+                if(teapotLoaded_)transparentModel(teapot_,{1.12f,.78f,.36f},1.16f,.2f,{.50f,.29f,.95f},alpha_);
+                ellipsoid({1.47f,1.25f,-.08f},{.60f,.60f,.60f},{.92f,.85f,.20f},alpha_);
+                if(transparentGeometry_==14)smoke(12,1.35f,alpha_*.65f);
+            }
+            if(transparentGeometry_==11){
+                if(bunnyLoaded_) transparentModel(bunny_,{1.50f,.64f,.10f},1.52f,1.57f,{.90f,.67f,.30f},alpha_);
+                else {
+                    // Procedural rabbit, not the Stanford Bunny: closed ellipsoid parts,
+                    // each with separate front/back surface IDs.
+                    const glm::vec3 gold(.90f,.67f,.30f);
+                    ellipsoid({1.48f,1.02f,.10f},{.38f,.46f,.48f},gold,alpha_);
+                    ellipsoid({1.57f,1.48f,.25f},{.31f,.31f,.29f},gold,alpha_);
+                    ellipsoid({1.55f,1.88f,.12f},{.105f,.39f,.105f},gold,alpha_,.16f,.17f);
+                    ellipsoid({1.56f,1.88f,.39f},{.105f,.39f,.105f},gold,alpha_,.16f,-.20f);
+                    ellipsoid({1.48f,.69f,-.10f},{.28f,.16f,.26f},gold,alpha_);
+                    ellipsoid({1.48f,.69f,.32f},{.28f,.16f,.26f},gold,alpha_);
+                    ellipsoid({1.45f,1.04f,-.40f},{.20f,.20f,.20f},gold,alpha_);
+                }
+                ellipsoid({1.72f,1.21f,-.29f},{.63f,.63f,.63f},{.14f,.55f,1.f},alpha_);
+                ellipsoid({1.24f,1.40f,.48f},{.55f,.55f,.55f},{.36f,1.f,.63f},alpha_);
+            }
+            if(transparentGeometry_==12) smoke(std::clamp(transparentLayers_,1,24),1.65f,alpha_);
+            if(transparentGeometry_==13){
+                const int count=std::clamp(transparentLayers_,1,24);
+                for(int i=0;i<count;++i){const float fi=float(i);
+                    verticalCard({1.45f+.48f*std::sin(fi*1.73f),1.25f+.40f*std::cos(fi*2.11f),.74f*std::sin(fi*2.399963f)},
+                      {1.02f,.98f},1.57f+.85f*std::sin(fi*2.4f),{.18f+.13f*std::sin(fi),.75f,.25f},.65f,alpha_,2,foliage,0u);
                 }
             }
-            if (transparentGeometry_ == 5) {
-                centers.push_back({1.86f, 1.18f, 0.46f});
-                centers.push_back({1.12f, 1.32f, -0.36f});
-            }
-            if (transparentGeometry_ >= 6) {
-                const int count = std::clamp(transparentLayers_, 1, MAX_TRANSPARENT_LAYERS);
-                const float half = 0.5f * static_cast<float>(count - 1);
-                for (int i = count - 1; i >= 0; --i) {
-                    const float fi = static_cast<float>(i);
-                    const float centered = (fi - half) * std::min(1.0f, 15.0f/std::max(float(count-1),1.0f));
-                    centers.push_back({1.58f + 0.04f * centered, 1.28f + 0.015f * centered, 0.12f - 0.095f * fi * std::min(1.0f, 15.0f/std::max(float(count-1),1.0f))});
+            if(transparentGeometry_==15){
+                const glm::vec3 center(1.45f,1.35f,0.f);
+                const auto eye=camera_.position();
+                const auto axis=glm::normalize(glm::vec3(eye.x-center.x,0.f,eye.z-center.z));
+                const float yaw=std::atan2(axis.x,axis.z);
+                for(int i=0;i<3;++i){
+                    const glm::vec3 colors[]={{.95f,.15f,.12f},{.12f,.90f,.20f},{.14f,.25f,.95f}};
+                    verticalCard(center+axis*(.24f*float(i-1)),{1.45f,1.40f},yaw,colors[i],.35f,alpha_,0,nullptr,0u);
                 }
             }
-            for (glm::vec3& center : centers) center += transparentMotionOffset_;
-            return centers;
-        }
-
-        std::vector<int> transparentBackToFrontOrder() const {
-            const std::vector<glm::vec3> centers = transparentObjectCenters();
-            std::vector<int> order(centers.size());
-            std::iota(order.begin(), order.end(), 0);
-            const glm::vec3 eye = camera_.position();
-            std::stable_sort(order.begin(), order.end(), [&](const int a, const int b) {
-                const glm::vec3 da = centers[static_cast<std::size_t>(a)] - eye;
-                const glm::vec3 db = centers[static_cast<std::size_t>(b)] - eye;
-                return glm::dot(da, da) > glm::dot(db, db);
-            });
-            return order;
+            if(nextSlot>64)throw std::runtime_error("Scene exceeds the 63 surface-slot budget");
+            if(sorted){
+                // Perspective clip.w is positive camera-space depth. Off-axis distance
+                // must not change the order of parallel planes.
+                std::stable_sort(pending.begin(),pending.end(),[](const Pending& a,const Pending& b){return a.depth>b.depth;});
+                for(auto& d:pending)d.execute();
+            }
         }
 
         void clearLightingTarget(gfx::research::Framebuffer& target) {
@@ -814,16 +868,25 @@ namespace {
             gfx::research::Framebuffer& output,
             const bool
         ) {
-            deferredLightingShader_.bind();
+            const bool ao=aoMode_!=0 && patternMethod(method_);
+            auto& shader=ao?ssaoLightingShader_:deferredLightingShader_;
+            shader.bind();
             glBindTextureUnit(0, gBuffer.color(0));
             glBindTextureUnit(1, gBuffer.color(1));
             glBindTextureUnit(2, gBuffer.color(2));
             glBindImageTexture(0, output.color(0), 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
-            deferredLightingShader_.set_int("uAlbedo", 0);
-            deferredLightingShader_.set_int("uNormal", 1);
-            deferredLightingShader_.set_int("uPosition", 2);
-            deferredLightingShader_.set_vec3("uEye", camera_.position());
-            deferredLightingShader_.set_int("uLightCount", lightCount_);
+            shader.set_int("uAlbedo", 0);
+            shader.set_int("uNormal", 1);
+            shader.set_int("uPosition", 2);
+            shader.set_vec3("uEye", camera_.position());
+            shader.set_int("uLightCount", lightCount_);
+            if(ao){
+                if(!aoMap_){glCreateTextures(GL_TEXTURE_2D,1,&aoMap_);glTextureStorage2D(aoMap_,1,GL_R16F,renderWidth_,renderHeight_);glTextureParameteri(aoMap_,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTextureParameteri(aoMap_,GL_TEXTURE_MAG_FILTER,GL_NEAREST);glTextureParameteri(aoMap_,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTextureParameteri(aoMap_,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);}
+                glBindImageTexture(1,aoMap_,0,GL_FALSE,0,GL_WRITE_ONLY,GL_R16F);
+                shader.set_int("uAoMode",aoMode_);
+                shader.set_float("uAoStrength",aoStrength_);
+            }
+
         }
 
         void renderFullRateDeferredLighting(gfx::research::Framebuffer& gBuffer, gfx::research::Framebuffer& output) {
@@ -892,7 +955,7 @@ namespace {
             glEnable(GL_DEPTH_TEST);
             glDepthMask(GL_TRUE);
             glDisable(GL_BLEND);
-            drawTransparentObjects(layeredSupportShader_, viewProjection, [](const gfx::research::Mesh& mesh) { mesh.draw(); }, onlyObject);
+            drawTransparentObjects(layeredSupportShader_, viewProjection, [](const auto& mesh) { mesh.draw(); }, onlyObject);
         }
 
 
@@ -926,7 +989,7 @@ namespace {
             dither.bind();
             dither.set_int("uOpaqueDepth", 0);
             glBindTextureUnit(0, opaqueGBuffer_.depth());
-            drawTransparentObjects(dither, viewProjection, [](const gfx::research::Mesh& mesh) { mesh.draw(); });
+            drawTransparentObjects(dither, viewProjection, [](const auto& mesh) { mesh.draw(); });
         }
 
         void renderClassicForward(const glm::mat4& viewProjection) {
@@ -960,7 +1023,7 @@ namespace {
             // Deliberately no transparency sorting: this is the conventional
             // fixed draw-order alpha-blending baseline. Its result depends on the
             // application's submission order whenever transparent fragments overlap.
-            drawTransparentObjects(forwardShader_, viewProjection, [](const gfx::research::Mesh& mesh) { mesh.draw(); });
+            drawTransparentObjects(forwardShader_, viewProjection, [](const auto& mesh) { mesh.draw(); });
 
             glDisable(GL_BLEND);
             glDepthMask(GL_TRUE);
@@ -994,10 +1057,7 @@ namespace {
             glBindTextureUnit(0, layeredSupportTarget_.color(0));
             glBindTextureUnit(1, opaqueGBuffer_.depth());
             forwardShader_.set_int("uNearestOnly", 0);
-            const std::vector<int> order = transparentBackToFrontOrder();
-            for (const int object : order) {
-                drawTransparentObjects(forwardShader_, viewProjection, [](const gfx::research::Mesh& mesh) { mesh.draw(); }, object);
-            }
+            drawTransparentObjects(forwardShader_,viewProjection,[](const auto& mesh){mesh.draw();},-1,true);
             glDisable(GL_BLEND);
             glDepthMask(GL_TRUE);
             glDepthFunc(GL_LESS);
@@ -1007,7 +1067,10 @@ namespace {
             const float clearColor[] = {0.0f, 0.0f, 0.0f, 0.0f};
             const float clearDepth = 1.0f;
 
+            const GLenum accumBuffers[]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1};
+            glNamedFramebufferDrawBuffers(depthPeelAccum_.id(),probe?2:1,accumBuffers);
             glClearNamedFramebufferfv(depthPeelAccum_.id(), GL_COLOR, 0, clearColor);
+            if(probe)glClearNamedFramebufferfv(depthPeelAccum_.id(), GL_COLOR, 1, clearColor);
 
             for (int layer = 0; layer < peelCount+int(probe); ++layer) {
                 gfx::research::Framebuffer& current = (layer & 1) == 0 ? depthPeelA_ : depthPeelB_;
@@ -1028,9 +1091,10 @@ namespace {
                 depthPeelShader_.set_int("uOpaqueDepth", 1);
                 depthPeelShader_.set_int("uPrevDepth", 2);
                 depthPeelShader_.set_int("uFirstLayer", layer == 0 ? 1 : 0);
+                depthPeelShader_.set_int("uStrictDepth", transparentGeometry_>=9 ? 1 : 0);
                 const bool checking=layer==peelCount;
                 if(checking) glBeginQuery(GL_ANY_SAMPLES_PASSED,peelProbe_);
-                drawTransparentObjects(depthPeelShader_, viewProjection, [](const gfx::research::Mesh& mesh) { mesh.draw(); });
+                drawTransparentObjects(depthPeelShader_, viewProjection, [](const auto& mesh) { mesh.draw(); });
                 if(checking) {glEndQuery(GL_ANY_SAMPLES_PASSED);GLuint exists=0;glGetQueryObjectuiv(peelProbe_,GL_QUERY_RESULT,&exists);referenceOverflow_=exists!=0;break;}
 
                 depthPeelAccum_.bind();
@@ -1039,7 +1103,8 @@ namespace {
                 glDepthMask(GL_FALSE);
                 glEnable(GL_BLEND);
                 glBlendEquation(GL_FUNC_ADD);
-                glBlendFuncSeparate(GL_ONE_MINUS_DST_ALPHA, GL_ONE, GL_ONE_MINUS_DST_ALPHA, GL_ONE);
+                glBlendFuncSeparatei(0,GL_ONE_MINUS_DST_ALPHA, GL_ONE, GL_ONE_MINUS_DST_ALPHA, GL_ONE);
+                if(probe){glBlendEquationi(1,GL_FUNC_ADD);glBlendFunci(1,GL_ONE,GL_ONE);}
                 depthPeelAccumulateShader_.bind();
                 glBindTextureUnit(0, current.color(0));
                 depthPeelAccumulateShader_.set_int("uLayer", 0);
@@ -1050,7 +1115,7 @@ namespace {
 
         }
         void renderDepthPeeledReference(const glm::mat4& viewProjection, bool probe=false) {
-            renderPeelLayers(viewProjection,REFERENCE_PEEL_LAYERS,probe);
+            renderPeelLayers(viewProjection,transparentGeometry_>=9?64:REFERENCE_PEEL_LAYERS,probe);
             referenceTarget_.bind();
             glViewport(0, 0, renderWidth_, renderHeight_);
             glDisable(GL_DEPTH_TEST);
@@ -1076,7 +1141,8 @@ namespace {
             glBlendFunci(0,GL_ONE,GL_ONE);glBlendFunci(1,GL_ZERO,GL_ONE_MINUS_SRC_COLOR);
             hybridTailShader_.bind();glBindTextureUnit(0,opaqueGBuffer_.depth());glBindTextureUnit(2,depthPeelB_.depth());
             hybridTailShader_.set_float("uDepthExponent",wboitDepthExponent_);
-            drawTransparentObjects(hybridTailShader_,vp,[](const gfx::research::Mesh& mesh){mesh.draw();});
+            hybridTailShader_.set_int("uStrictDepth",transparentGeometry_>=9 ? 1 : 0);
+            drawTransparentObjects(hybridTailShader_,vp,[](const auto& mesh){mesh.draw();});
             glDisable(GL_BLEND);glDepthMask(GL_TRUE);
             const GLenum bufs[]={GL_COLOR_ATTACHMENT0,GL_COLOR_ATTACHMENT1};glNamedFramebufferDrawBuffers(resultTarget_.id(),2,bufs);
             resultTarget_.bind();glViewport(0,0,renderWidth_,renderHeight_);
@@ -1096,7 +1162,7 @@ namespace {
             wboitShader_.bind();
             glBindTextureUnit(0, opaqueGBuffer_.depth());
             wboitShader_.set_float("uDepthExponent", wboitDepthExponent_);
-            drawTransparentObjects(wboitShader_, viewProjection, [](const gfx::research::Mesh& mesh) { mesh.draw(); });
+            drawTransparentObjects(wboitShader_, viewProjection, [](const auto& mesh) { mesh.draw(); });
             glDisable(GL_BLEND);
             glDepthMask(GL_TRUE);
 
@@ -1128,7 +1194,7 @@ namespace {
             glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_COLOR);
             globalRevealShader_.bind();
             glBindTextureUnit(0, opaqueGBuffer_.depth());
-            drawTransparentObjects(globalRevealShader_, viewProjection, [](const gfx::research::Mesh& mesh) { mesh.draw(); });
+            drawTransparentObjects(globalRevealShader_, viewProjection, [](const auto& mesh) { mesh.draw(); });
             glDisable(GL_BLEND);
 
             layeredWboitTarget_.bind_layers();
@@ -1146,7 +1212,7 @@ namespace {
             layeredWboitShader_.set_float("uFarPlane", 250.0f);
             layeredWboitShader_.set_float("uLayerDepthSpan", layeredDepthSpan_);
             layeredWboitShader_.set_int("uBinCount", 8);
-            drawTransparentObjects(layeredWboitShader_, viewProjection, [](const gfx::research::Mesh& mesh) { mesh.draw(); });
+            drawTransparentObjects(layeredWboitShader_, viewProjection, [](const auto& mesh) { mesh.draw(); });
             glDisable(GL_BLEND);
             glDepthMask(GL_TRUE);
 
@@ -1180,6 +1246,8 @@ namespace {
             glBindTextureUnit(0, selectedOutputTexture());
             displayShader_.set_int("uImage", 0);
             displayShader_.set_int("uToneMap", 1);
+            glBindTextureUnit(1,aoMap_);
+            displayShader_.set_int("uAoDebug",!benchmarkRunning_ && patternMethod(method_) && aoMode_ && aoDebug_ && aoMap_ ? 1:0);
             fullscreen_.draw();
         }
 
@@ -1256,11 +1324,11 @@ namespace {
         void renderPattern(const glm::mat4& vp) {
             // Static-scene temporal accumulation: reset on every view/material/config change.
             const bool temporal=temporalMethod(method_) && kernel_>1;
-            const std::array<int,7> state={method_,kernel_,alphaMode_,lightCount_,transparentGeometry_,transparentLayers_,int(showSponza_)};
-            bool same=state==historyState_ && alpha_==historyAlpha_ && transparentMotionOffset_==historyMotion_;
+            const std::array<int,9> state={method_,kernel_,alphaMode_,lightCount_,transparentGeometry_,transparentLayers_,int(showSponza_),aoMode_,0};
+            bool same=state==historyState_ && alpha_==historyAlpha_ && (aoMode_==0||aoStrength_==historyAoStrength_) && transparentMotionOffset_==historyMotion_;
             for(int c=0;c<4;++c) for(int r=0;r<4;++r) same=same && vp[c][r]==historyVP_[c][r];
             if(!temporal || !same) {historyFrames_=0;phase_=0;}
-            historyState_=state;historyAlpha_=alpha_;historyMotion_=transparentMotionOffset_;historyVP_=vp;
+            historyState_=state;historyAlpha_=alpha_;historyAoStrength_=aoStrength_;historyMotion_=transparentMotionOffset_;historyVP_=vp;
             if(temporal && !historyTexture_) {
                 glCreateTextures(GL_TEXTURE_2D,1,&historyTexture_);
                 glTextureStorage2D(historyTexture_,1,GL_RGBA16F,renderWidth_,renderHeight_);
@@ -1284,14 +1352,14 @@ namespace {
                 glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
                 glDepthMask(GL_FALSE);
                 glBindImageTexture(0,coverageMask_,0,GL_TRUE,0,GL_READ_WRITE,GL_R32UI);
-                drawTransparentObjects(anchoredMethod(method_)?patternDepthCoverageShader_:patternCoverageShader_,vp,[](const gfx::research::Mesh& mesh){mesh.draw();});
+                drawTransparentObjects(anchoredMethod(method_)?patternDepthCoverageShader_:patternCoverageShader_,vp,[](const auto& mesh){mesh.draw();});
                 glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
                 endStage(1);
                 beginStage(2);
                 glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
                 glDepthMask(GL_TRUE);
                 glBindTextureUnit(4,coverageMask_);
-                drawTransparentObjects(anchoredMethod(method_)?patternDepthCaptureShader_:patternCaptureShader_,vp,[](const gfx::research::Mesh& mesh){mesh.draw();});
+                drawTransparentObjects(anchoredMethod(method_)?patternDepthCaptureShader_:patternCaptureShader_,vp,[](const auto& mesh){mesh.draw();});
                 endStage(2);
             } else if(stages){patternStageMs_[1]=patternStageMs_[2]=0.0;}
             beginStage(3);
@@ -1330,7 +1398,7 @@ namespace {
                 historyFrames_=0;phase_=0;
                 stageBegin(0);renderOpaqueAttributes(vp,true);stageEnd(0);
                 stageBegin(2);deferredDitherShader_.bind();deferredDitherShader_.set_int("uStochastic",method_==METHOD_DEFERRED_STOCHASTIC||method_==METHOD_DEFERRED_STOCHASTIC_FILTER);
-                drawTransparentObjects(deferredDitherShader_,vp,[](const gfx::research::Mesh& mesh){mesh.draw();});stageEnd(2);
+                drawTransparentObjects(deferredDitherShader_,vp,[](const auto& mesh){mesh.draw();});stageEnd(2);
                 stageBegin(3);renderFullRateDeferredLighting(opaqueGBuffer_,opaqueLit_);stageEnd(3);
                 if(!rawDeferredDither(method_)) {stageBegin(4);deferredDitherFilter_.bind();glBindTextureUnit(0,opaqueLit_.color(0));glBindImageTexture(0,resultTarget_.color(0),0,GL_FALSE,0,GL_WRITE_ONLY,GL_RGBA16F);glBindImageTexture(1,resultTarget_.color(1),0,GL_FALSE,0,GL_WRITE_ONLY,GL_RGBA16F);glDispatchCompute((renderWidth_+7)/8,(renderHeight_+7)/8,1);glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT|GL_TEXTURE_FETCH_BARRIER_BIT|GL_FRAMEBUFFER_BARRIER_BIT);stageEnd(4);}
                 return;
@@ -1382,6 +1450,15 @@ namespace {
                     if (!benchmarkRunning_) {
                         ImGui::Combo("Method",&method_,METHOD_LABELS.data(),int(METHOD_LABELS.size()));
                         ImGui::SliderInt("Kernel N x N",&kernel_,1,8);
+                        if(patternMethod(method_)){
+                            const char* modes[]={"Off","Naive SSAO","Alpha-weighted SSAO"};
+                            ImGui::Combo("SSAO (experimental)",&aoMode_,modes,3);
+                            if(aoMode_){
+                                ImGui::SliderFloat("SSAO strength",&aoStrength_,0.f,1.f);
+                                ImGui::Checkbox("AO mask preview only",&aoDebug_);
+                                ImGui::TextWrapped("Applied to lit scene before transparency reconstruction. Mask preview is display-only.");
+                            }
+                        }
                         if(patternMethod(method_)) {
                             if(ImGui::Checkbox("Profile GPU passes",&profileStages_)) {for(auto& t:patternTimers_)t.reset();patternStageMs_.fill(0.0);}
                             if(profileStages_) {
@@ -1395,7 +1472,7 @@ namespace {
                         ImGui::Combo("Alpha field",&alphaMode_,ALPHA_MODE_LABELS.data(),int(ALPHA_MODE_LABELS.size()));
                         ImGui::Combo("Geometry",&transparentGeometry_,TRANSPARENT_GEOMETRY_LABELS.data(),int(TRANSPARENT_GEOMETRY_LABELS.size()));
                         ImGui::SliderFloat("Opacity",&alpha_,0.0f,1.0f);
-                        if (transparentGeometry_==6) ImGui::SliderInt("Layers",&transparentLayers_,1,MAX_TRANSPARENT_LAYERS);
+                        if ((transparentGeometry_>=6&&transparentGeometry_<=8)||transparentGeometry_==12||transparentGeometry_==13) ImGui::SliderInt("Layers",&transparentLayers_,1,MAX_TRANSPARENT_LAYERS);
                         ImGui::SliderInt("Point lights",&lightCount_,1,256);
                         ImGui::Checkbox("Sponza",&showSponza_);
                     }
@@ -1412,11 +1489,7 @@ namespace {
                 }
                 if (ImGui::BeginTabItem("Tests")) {
                     if (!benchmarkRunning_) {
-                        if (ImGui::Button("Smoke test")) startBenchmark("smoke");
-                        if (ImGui::Button("Quick test")) startBenchmark("quick");
                         if (ImGui::Button("Publication test")) startBenchmark("paper");
-                        if (ImGui::Button("Publication preview")) startBenchmark("paper-preview");
-                        if (ImGui::Button("Stress: 24 layers / 256 lights")) startBenchmark("stress");
                     } else {
                         ImGui::Text("Case %zu / %zu",caseIndex_+1,cases_.size());
                         if (ImGui::Button("Stop")) stopBenchmark();
@@ -1429,31 +1502,38 @@ namespace {
             ImGui::End();
         }
         void startBenchmark(const std::string& profile) {
-            if (profile!="smoke" && profile!="quick" && profile!="paper" && profile!="paper-preview" && profile!="stress") throw std::runtime_error("Unknown profile");
-            const bool smoke=profile=="smoke", paper=profile=="paper", preview=profile=="paper-preview", stress=profile=="stress";
-            if(paper && (!sponzaLoaded_ || !curtainTextureLoaded_ || !foliageTextureLoaded_)) throw std::runtime_error("Publication test requires Sponza and curtain/foliage textures. Check assets.");
+            if (profile!="smoke" && profile!="quick" && profile!="paper" && profile!="paper-preview" && profile!="stress" && profile!="scenes" && profile!="scenes-preview" && profile!="ssao" && profile!="ssao-preview") throw std::runtime_error("Unknown profile");
+            const bool smoke=profile=="smoke", paper=profile=="paper", preview=profile=="paper-preview"||profile=="scenes-preview"||profile=="ssao-preview", stress=profile=="stress", scenes=profile=="scenes"||profile=="scenes-preview", aoTest=profile=="ssao"||profile=="ssao-preview";
+            if((paper||scenes||aoTest) && (!sponzaLoaded_ || !curtainTextureLoaded_ || !foliageTextureLoaded_)) throw std::runtime_error("Publication test requires Sponza and curtain/foliage textures. Check assets.");
+            if((paper||scenes||aoTest||profile=="paper-preview")&&(!dragonLoaded_||!suzanneLoaded_||!teapotLoaded_))throw std::runtime_error("Publication test requires Dragon, Suzanne and Teapot assets");
             output_=launchOptions_.benchmarkOutput;
             if (launchOptions_.profile.empty()) output_/=(profile+"-"+std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
             if (std::filesystem::exists(output_) && !std::filesystem::is_empty(output_)) throw std::runtime_error("Benchmark output must be empty");
             std::filesystem::create_directories(output_/"captures");
             raw_.open(output_/"timing_raw.csv"); summary_.open(output_/"timing_summary.csv"); quality_.open(output_/"quality.csv");
             stagesOut_.open(output_/"pipeline_stages.csv");memoryOut_.open(output_/"memory.csv");sequenceOut_.open(output_/"temporal.csv");
-            if (!raw_ || !summary_ || !quality_ || !stagesOut_ || !memoryOut_ || !sequenceOut_) throw std::runtime_error("Cannot open benchmark CSVs");
+            measureOverdraw_=true;
+            aoMode_=0;aoDebug_=false;aoStrength_=0.75f;
+            overdrawOut_.open(output_/"overdraw.csv");
+            workloadOut_.open(output_/"sample_workload.csv");
+            if (!raw_ || !summary_ || !quality_ || !stagesOut_ || !memoryOut_ || !sequenceOut_ || !overdrawOut_ || !workloadOut_) throw std::runtime_error("Cannot open benchmark CSVs");
             raw_ << "pair_id,method,kernel,repeat,sample,gpu_ms,ablation\n";
             summary_ << "pair_id,method,kernel,repeat,width,height,geometry,layers,alpha_mode,alpha,lights,mean_ms,median_ms,p95_ms,stddev_ms,min_ms,max_ms,ablation,experiment,camera,sequence,sponza\n";
             quality_ << "pair_id,method,kernel,rmse,relative_rmse,psnr,global_ssim,gradient_rmse,alpha_rmse,alpha_mae,false_positive_fraction,false_negative_fraction,ablation,experiment,roi_rmse,edge_rmse,local_ssim,roi_ssim,roi_fraction,reference_overflow,reference_valid,ms_ssim\n";
             stagesOut_<<"pair_id,method,kernel,repeat,ablation,stage,sample,gpu_ms\n";
             memoryOut_<<"pair_id,method,kernel,ablation,width,height,logical_bpp,logical_bytes,testbed_nominal_texture_bytes\n";
-            sequenceOut_<<"pair_id,method,kernel,ablation,sequence,frame,history_frames,rmse,temporal_residual_rmse,reference_overflow\n";
+            sequenceOut_<<"pair_id,method,kernel,ablation,sequence,frame,history_frames,rmse,temporal_residual_rmse,reference_overflow,reference_valid\n";
+            overdrawOut_<<"pair_id,width,height,pixels,covered_pixels,fragments,mean_all,mean_covered,p95_covered,max_overdraw,duplicate_slot_pixels,duplicate_slot_fragments,background_visible_pixels,reference_count_mismatch_pixels,reference_missing_fragments,reference_extra_fragments\n";
+            workloadOut_<<"pair_id,method,kernel,valid_gbuffer_samples,transparent_samples,opaque_samples,empty_samples\n";
             std::ofstream manifest(output_/"manifest.txt");
-            manifest << "profile="<<profile<<"\nrenderer="<<glString(GL_RENDERER)<<"\nversion="<<glString(GL_VERSION)<<"\ntiming=whole opaque+transparent+lighting+resolve pipeline, no display or capture\nreference=24 depth peels + 25th overflow probe outside timing, alpha from accumulated opacity\n";
-            manifest<<"vendor="<<glString(GL_VENDOR)<<"\nglsl="<<glString(GL_SHADING_LANGUAGE_VERSION)<<"\nsponza="<<sponzaLoaded_<<"\ncurtain="<<curtainTextureLoaded_<<"\nfoliage="<<foliageTextureLoaded_<<"\ndragon="<<dragonLoaded_<<"\nsuzanne="<<suzanneLoaded_<<"\nteapot="<<teapotLoaded_<<"\nversion_project=7.0.0\n";
+            manifest << "profile="<<profile<<"\nrenderer="<<glString(GL_RENDERER)<<"\nversion="<<glString(GL_VERSION)<<"\ntiming=whole opaque+transparent+lighting+resolve pipeline, no display or capture\nreference=24 depth peels for original scenes (legacy 2e-7 separation); 64 for additional scenes (strict representable depth); extra overflow probe outside timing, alpha from accumulated opacity\n";
+            manifest<<"vendor="<<glString(GL_VENDOR)<<"\nglsl="<<glString(GL_SHADING_LANGUAGE_VERSION)<<"\nsponza="<<sponzaLoaded_<<"\ncurtain="<<curtainTextureLoaded_<<"\nfoliage="<<foliageTextureLoaded_<<"\ndragon="<<dragonLoaded_<<"\nsuzanne="<<suzanneLoaded_<<"\nteapot="<<teapotLoaded_<<"\nbunny_asset="<<bunnyLoaded_<<"\nforward_sort=view_depth_stable\nsuite=unified_center_camera\nssao=optional 12-tap world-space screen-space modulation of lit radiance; strength=0.75; AO-on cases have no depth-peel quality reference\nreference_audit=static and sequence count comparison with independent material/depth-filtered overdraw; mismatch invalidates quality\nlayered_wboit=custom Gaussian bins; clamp far tail to supported span\noverdraw_preview=visible transparent fragments per pixel; fixed scale 0,1,4,8,16,24,32+; not quad overdraw\n";
             cases_.clear(); referencePair_.clear(); cachedReference_.clear(); cachedAccum_.clear();
-            if(paper||preview) {
-                for(const auto& j:publication::plan(preview)) {const auto& a=j.scene;const auto& v=j.variant;
+            if(paper||preview||scenes||aoTest) {
+                for(const auto& j:(aoTest?publication::ao_plan(preview):scenes?publication::scene_plan(preview):publication::publication_plan(preview))) {const auto& a=j.scene;const auto& v=j.variant;
                     if(!launchOptions_.experimentFilter.empty()&&a.experiment!=launchOptions_.experimentFilter)continue;
-                    const std::string id=a.experiment+"-"+std::to_string(a.width)+"x"+std::to_string(a.height)+"-g"+std::to_string(a.geometry)+"-l"+std::to_string(a.layers)+"-a"+scalarToken(a.alpha)+"-m"+std::to_string(a.alphaMode)+"-lights"+std::to_string(a.lights)+"-c"+std::to_string(a.camera)+"-s"+std::to_string(a.sequence)+"-bg"+std::to_string(a.sponza);
-                    cases_.push_back({id,v.method,v.kernel,a.geometry,a.layers,a.alphaMode,a.lights,a.width,a.height,j.repeat,j.warmup,j.samples,a.alpha,a.capture&&j.repeat==0,a.experiment,a.camera,a.sequence,v.ablation,a.sponza});
+                    const std::string id=a.experiment+"-"+std::to_string(a.width)+"x"+std::to_string(a.height)+"-g"+std::to_string(a.geometry)+"-l"+std::to_string(a.layers)+"-a"+scalarToken(a.alpha)+"-m"+std::to_string(a.alphaMode)+"-lights"+std::to_string(a.lights)+"-c"+std::to_string(a.camera)+"-s"+std::to_string(a.sequence)+"-bg"+std::to_string(a.sponza)+(a.ao?"-ao"+std::to_string(a.ao):"");
+                    cases_.push_back({id,v.method,v.kernel,a.geometry,a.layers,a.alphaMode,a.lights,a.width,a.height,j.repeat,j.warmup,j.samples,a.alpha,a.capture&&j.repeat==0,a.experiment,a.camera,a.sequence,v.ablation,a.sponza,a.ao});
                 }
             } else {
             const std::vector<int> kernels=stress?std::vector<int>{2,3}:smoke?std::vector<int>{1,2,3,4,8}:paper?std::vector<int>{2,3,4,5,8}:std::vector<int>{2,3,4};
@@ -1493,7 +1573,8 @@ namespace {
                 renderWidth_=c.width; renderHeight_=c.height;
             }
             method_=c.method; kernel_=std::max(c.kernel,1); transparentGeometry_=c.geometry; transparentLayers_=c.layers;
-            alphaMode_=c.alphaMode; alpha_=c.alpha; lightCount_=c.lights; showSponza_=c.sponza;ablation_=c.ablation;
+            alphaMode_=c.alphaMode; alpha_=c.alpha; lightCount_=c.lights; showSponza_=c.sponza;ablation_=c.ablation;aoMode_=c.ao;aoDebug_=false;
+            if(!aoMode_ && aoMap_){glDeleteTextures(1,&aoMap_);aoMap_=0;}
             setCasePose(c,0);
             historyFrames_=0;phase_=0;
             if(!temporalMethod(method_) && historyTexture_){glDeleteTextures(1,&historyTexture_);historyTexture_=0;}
@@ -1501,29 +1582,103 @@ namespace {
             else if (coverageMask_) { glDeleteTextures(1,&coverageMask_); coverageMask_=0; }
             warmupLeft_=c.warmup; samples_.clear(); caseApplied_=true;
         }
+        std::vector<GLuint> readSceneOverdraw(const glm::mat4& vp) {
+            GLuint tex=0; glCreateTextures(GL_TEXTURE_2D_ARRAY,1,&tex);
+            glTextureStorage3D(tex,1,GL_R32UI,renderWidth_,renderHeight_,3);
+            const GLuint zero=0; glClearTexImage(tex,0,GL_RED_INTEGER,GL_UNSIGNED_INT,&zero);
+            glMemoryBarrier(GL_TEXTURE_UPDATE_BARRIER_BIT|GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+            // No attachment alias with sampled opaque depth; no colour/depth writes.
+            referenceTarget_.bind(); glViewport(0,0,renderWidth_,renderHeight_);
+            glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDepthMask(GL_FALSE);
+            glColorMask(GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
+            glBindImageTexture(0,tex,0,GL_TRUE,0,GL_READ_WRITE,GL_R32UI);
+            glBindTextureUnit(1,opaqueGBuffer_.depth());
+            drawTransparentObjects(overdrawShader_,vp,[](const auto& mesh){mesh.draw();});
+            glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT|GL_TEXTURE_UPDATE_BARRIER_BIT);
+            const std::size_t n=std::size_t(renderWidth_)*renderHeight_;
+            std::vector<GLuint> data(3*n);
+            glGetTextureImage(tex,0,GL_RED_INTEGER,GL_UNSIGNED_INT,GLsizei(data.size()*sizeof(GLuint)),data.data());
+            glBindImageTexture(0,0,0,GL_FALSE,0,GL_READ_WRITE,GL_R32UI);glDeleteTextures(1,&tex);
+            glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glDepthMask(GL_TRUE);glEnable(GL_DEPTH_TEST);
+            return data;
+        }
+        bool referenceCountMatches(const glm::mat4& vp) {
+            const auto counts=readSceneOverdraw(vp);
+            const auto peeled=readTextureRgba(depthPeelAccum_.color(1),renderWidth_,renderHeight_);
+            const std::size_t n=std::size_t(renderWidth_)*renderHeight_;
+            for(std::size_t i=0;i<n;++i)if(peeled[i*4]!=float(counts[i]))return false;
+            return true;
+        }
+        void measureSceneOverdraw(const BenchmarkCase& c,const glm::mat4& vp) {
+            const auto data=readSceneOverdraw(vp);
+            const std::size_t n=std::size_t(renderWidth_)*renderHeight_;
+            std::vector<unsigned> occupied;occupied.reserve(n);
+            unsigned long long fragments=0,duplicatePixels=0,duplicateFragments=0,backgroundVisible=0;
+            unsigned maxDepth=0;
+            const auto peeled=readTextureRgba(depthPeelAccum_.color(1),renderWidth_,renderHeight_);
+            unsigned long long mismatch=0,missing=0,extra=0;
+            for(std::size_t i=0;i<n;++i){const unsigned count=data[i];fragments+=count;maxDepth=std::max(maxDepth,count);
+                const unsigned pc=static_cast<unsigned>(std::max(0.f,peeled[4*i]));
+                if(pc!=count){++mismatch;if(pc<count)missing+=count-pc;else extra+=pc-count;}
+                if(!count)continue;
+                occupied.push_back(count);
+                const unsigned unique=unsigned(std::popcount(data[n+i])+std::popcount(data[2*n+i]));
+                if(count>unique){++duplicatePixels;duplicateFragments+=count-unique;}
+                if(cachedAccum_[4*i+3]<.999f)++backgroundVisible;
+            }
+            unsigned p95=0;if(!occupied.empty()){
+                auto it=occupied.begin()+std::size_t(std::ceil(.95*occupied.size())-1);
+                std::nth_element(occupied.begin(),it,occupied.end());p95=*it;
+            }
+            overdrawOut_<<c.pairId<<','<<renderWidth_<<','<<renderHeight_<<','<<n<<','<<occupied.size()<<','<<fragments<<','<<double(fragments)/double(n)<<','<<(occupied.empty()?0.:double(fragments)/occupied.size())<<','<<p95<<','<<maxDepth<<','<<duplicatePixels<<','<<duplicateFragments<<','<<backgroundVisible<<','<<mismatch<<','<<missing<<','<<extra<<'\n';
+            cachedReferenceMismatch_=mismatch!=0;
+            if(c.capture || c.experiment=="E12-overdraw"){
+                // PFM stores exact integer counts as floats (all practical counts exact).
+                std::ofstream out(output_/"captures"/(c.pairId+"-overdraw.pfm"),std::ios::binary);
+                out<<"Pf\n"<<renderWidth_<<' '<<renderHeight_<<"\n-1.0\n";
+                std::vector<float> counts(n);for(std::size_t i=0;i<n;++i)counts[i]=float(data[i]);
+                out.write(reinterpret_cast<const char*>(counts.data()),std::streamsize(n*sizeof(float)));
+                if(!out)throw std::runtime_error("Overdraw capture failed");
+                const auto stem=output_/"captures"/(c.pairId+"-overdraw");
+                if(!publication::save_diagnostic_png(stem.string()+".png",renderWidth_,renderHeight_,publication::overdraw_rgb(data,n)) ||
+                   !publication::save_diagnostic_png(stem.string()+"-overlay.png",renderWidth_,renderHeight_,publication::overdraw_rgb(data,n,&cachedReference_)))
+                    throw std::runtime_error("Overdraw PNG capture failed");
+            }
+        }
         void finishCase(const glm::mat4& vp) {
             const auto& c=cases_[caseIndex_];
             const auto stats=calculateStats(samples_);
             summary_<<std::setprecision(10)<<c.pairId<<','<<METHOD_IDS[c.method]<<','<<c.kernel<<','<<c.repeat<<','<<c.width<<','<<c.height<<','<<TRANSPARENT_GEOMETRY_IDS[c.geometry]<<','<<c.layers<<','<<c.alphaMode<<','<<c.alpha<<','<<c.lights<<','<<stats.mean<<','<<stats.median<<','<<stats.p95<<','<<stats.stddev<<','<<stats.minimum<<','<<stats.maximum<<','<<c.ablation<<','<<c.experiment<<','<<c.camera<<','<<c.sequence<<','<<c.sponza<<'\n';
             if(c.repeat==0) {
+                if(measureOverdraw_&&patternMethod(c.method)){
+                    const auto pos=readTextureRgba(opaqueGBuffer_.color(2),renderWidth_,renderHeight_);
+                    unsigned long long tr=0,op=0,empty=0;
+                    for(std::size_t i=3;i<pos.size();i+=4){if(pos[i]>1.5f)++tr;else if(pos[i]>.5f)++op;else ++empty;}
+                    workloadOut_<<c.pairId<<','<<METHOD_IDS[c.method]<<','<<c.kernel<<','<<tr+op<<','<<tr<<','<<op<<','<<empty<<'\n';
+                }
                 const auto image=readTextureRgba(selectedOutputTexture(),renderWidth_,renderHeight_);
                 const bool hasAlpha=patternMethod(c.method)||c.method==METHOD_WBOIT||c.method==METHOD_LAYERED_WBOIT||c.method==METHOD_HYBRID_TWO||c.method==METHOD_RAW_DITHER||c.method==METHOD_STOCHASTIC_SINGLE||deferredDither(c.method);
                 const auto meta=hasAlpha?(rawDeferredDither(c.method)?image:readTextureRgba(resultTarget_.color(1),renderWidth_,renderHeight_)):std::vector<float>{};
                 if(c.capture) {
                     const auto stem=output_/"captures"/(c.pairId+"-"+METHOD_IDS[c.method]+"-k"+std::to_string(c.kernel)+"-ab"+std::to_string(c.ablation));
                     if(!saveTexturePfm(stem.string()+".pfm",selectedOutputTexture(),renderWidth_,renderHeight_)) throw std::runtime_error("HDR capture failed");
+                    if(c.ao && !saveTextureChannelPfm(stem.string()+"-ssao.pfm",aoMap_,renderWidth_,renderHeight_,0))throw std::runtime_error("SSAO capture failed");
                     if(hasAlpha && !saveTextureChannelPfm(stem.string()+"-alpha.pfm",rawDeferredDither(c.method)?opaqueLit_.color(0):resultTarget_.color(1),renderWidth_,renderHeight_,rawDeferredDither(c.method)?3:0)) throw std::runtime_error("Alpha capture failed");
                     if (c.method==METHOD_DEPTH_PEEL_REFERENCE) referenceTarget_.bind(); else if(rawDeferredDither(c.method))opaqueLit_.bind(); else resultTarget_.bind();
                     glReadBuffer(GL_COLOR_ATTACHMENT0);
                     gfx::research::save_framebuffer_png(stem.string()+".png",renderWidth_,renderHeight_);
                 }
+                // AO compatibility is qualitative; do not compare AO-on against AO-off depth peeling.
+                if(c.ao==0){
                 // Reference after timing, never included in the tested pipeline.
                 if (referencePair_!=c.pairId) {
                     renderOpaque(vp); renderDepthPeeledReference(vp,true);
                     cachedReference_=readTextureRgba(referenceTarget_.color(0),renderWidth_,renderHeight_);
                     cachedAccum_=readTextureRgba(depthPeelAccum_.color(0),renderWidth_,renderHeight_);
-                    referencePair_=c.pairId;cachedOverflow_=referenceOverflow_;
-                    if(c.capture) {saveTexturePfm(output_/"captures"/(c.pairId+"-reference.pfm"),referenceTarget_.color(0),renderWidth_,renderHeight_);saveTextureChannelPfm(output_/"captures"/(c.pairId+"-reference-alpha.pfm"),depthPeelAccum_.color(0),renderWidth_,renderHeight_,3);}
+                    referencePair_=c.pairId;cachedOverflow_=referenceOverflow_;cachedReferenceMismatch_=false;
+                    if(measureOverdraw_)measureSceneOverdraw(c,vp);
+                    if(c.capture) {saveTexturePfm(output_/"captures"/(c.pairId+"-reference.pfm"),referenceTarget_.color(0),renderWidth_,renderHeight_);saveTextureChannelPfm(output_/"captures"/(c.pairId+"-reference-alpha.pfm"),depthPeelAccum_.color(0),renderWidth_,renderHeight_,3);
+                        if(measureOverdraw_){referenceTarget_.bind();glReadBuffer(GL_COLOR_ATTACHMENT0);gfx::research::save_framebuffer_png((output_/"captures"/(c.pairId+"-reference.png")).string(),renderWidth_,renderHeight_);}}
 
                 }
                 const auto& reference=cachedReference_;
@@ -1538,10 +1693,11 @@ namespace {
                     fp+=(a>0.001 && b<=0.001); fn+=(a<=0.001 && b>0.001);
                 }
                 const double nan=std::numeric_limits<double>::quiet_NaN();
-                quality_<<c.pairId<<','<<METHOD_IDS[c.method]<<','<<c.kernel<<','<<im.rmse<<','<<im.relativeRmse<<','<<im.psnr<<','<<im.globalSsim<<','<<im.gradientRmse<<','<<(hasAlpha?std::sqrt(sq/count):nan)<<','<<(hasAlpha?abs/count:nan)<<','<<(hasAlpha?fp/count:nan)<<','<<(hasAlpha?fn/count:nan)<<','<<c.ablation<<','<<c.experiment<<','<<roi.roi_rmse<<','<<roi.edge_rmse<<','<<roi.local_ssim<<','<<roi.roi_ssim<<','<<roi.coverage<<','<<cachedOverflow_<<','<<(!cachedOverflow_)<<','<<roi.ms_ssim<<'\n';
-                const auto bpp=publication::logical_bpp(c.method,c.kernel);const auto pix=static_cast<unsigned long long>(renderWidth_)*renderHeight_;
-                // All testbed targets stay allocated (including inactive baselines): 200 base bytes/pixel + mask/history.
-                memoryOut_<<c.pairId<<','<<METHOD_IDS[c.method]<<','<<c.kernel<<','<<c.ablation<<','<<c.width<<','<<c.height<<','<<bpp<<','<<pix*bpp<<','<<pix*(200+(coverageMask_?coverageWords_*4:0)+(historyTexture_?8:0))<<'\n';
+                quality_<<c.pairId<<','<<METHOD_IDS[c.method]<<','<<c.kernel<<','<<im.rmse<<','<<im.relativeRmse<<','<<im.psnr<<','<<im.globalSsim<<','<<im.gradientRmse<<','<<(hasAlpha?std::sqrt(sq/count):nan)<<','<<(hasAlpha?abs/count:nan)<<','<<(hasAlpha?fp/count:nan)<<','<<(hasAlpha?fn/count:nan)<<','<<c.ablation<<','<<c.experiment<<','<<roi.roi_rmse<<','<<roi.edge_rmse<<','<<roi.local_ssim<<','<<roi.roi_ssim<<','<<roi.coverage<<','<<cachedOverflow_<<','<<(!cachedOverflow_&&!cachedReferenceMismatch_)<<','<<roi.ms_ssim<<'\n';
+                }
+                const auto bpp=publication::logical_bpp(c.method,c.kernel)+(c.ao?2:0);const auto pix=static_cast<unsigned long long>(renderWidth_)*renderHeight_;
+                // All testbed targets stay allocated (including inactive baselines): 204 base bytes/pixel + mask/history.
+                memoryOut_<<c.pairId<<','<<METHOD_IDS[c.method]<<','<<c.kernel<<','<<c.ablation<<','<<c.width<<','<<c.height<<','<<bpp<<','<<pix*bpp<<','<<pix*(204+(coverageMask_?coverageWords_*4:0)+(historyTexture_?8:0)+(aoMap_?2:0))<<'\n';
             }
             if(c.experiment!="legacy") {
                 // Separate pass breakdown; no timestamp instrumentation in main timing loop.
@@ -1550,7 +1706,7 @@ namespace {
                 }
                 if(c.sequence && c.repeat==0) runSequence(c);
             }
-            raw_.flush(); summary_.flush(); quality_.flush(); stagesOut_.flush();memoryOut_.flush();sequenceOut_.flush();
+            raw_.flush(); summary_.flush(); quality_.flush(); stagesOut_.flush();memoryOut_.flush();sequenceOut_.flush();overdrawOut_.flush();workloadOut_.flush();
             ++caseIndex_; caseApplied_=false;
             if(caseIndex_==cases_.size()) stopBenchmark();
         }
@@ -1562,18 +1718,19 @@ namespace {
             transparentMotionOffset_=c.sequence==3?glm::vec3(0.f,0.f,.25f*std::sin(float(frame)*.16f)):glm::vec3(0.f);
         }
         void runSequence(const BenchmarkCase& c) {
-            historyFrames_=0;phase_=0;std::vector<float> prev,prevRef;
+            historyFrames_=0;phase_=0;std::vector<float> prev,prevRef;bool prevValid=false;
             for(int f=0;f<32;++f){setCasePose(c,f);const auto vp=camera_.view_projection(float(renderWidth_)/float(renderHeight_));renderMethod(vp);const int hist=historyFrames_;
                 auto im=readTextureRgba(selectedOutputTexture(),renderWidth_,renderHeight_);
                 renderOpaque(vp);renderDepthPeeledReference(vp,true);auto ref=readTextureRgba(referenceTarget_.color(0),renderWidth_,renderHeight_);
-                const auto m=calculateImageMetrics(im,ref);const auto t=publication::temporal_residual(im,ref,prev,prevRef);
-                sequenceOut_<<c.pairId<<','<<METHOD_IDS[c.method]<<','<<c.kernel<<','<<c.ablation<<','<<c.sequence<<','<<f<<','<<hist<<','<<m.rmse<<','<<t<<','<<referenceOverflow_<<'\n';
-                prev=std::move(im);prevRef=std::move(ref);
+                const bool valid=!referenceOverflow_&&referenceCountMatches(vp);
+                const auto m=calculateImageMetrics(im,ref);const auto t=valid&&prevValid?publication::temporal_residual(im,ref,prev,prevRef):std::numeric_limits<double>::quiet_NaN();
+                sequenceOut_<<c.pairId<<','<<METHOD_IDS[c.method]<<','<<c.kernel<<','<<c.ablation<<','<<c.sequence<<','<<f<<','<<hist<<','<<m.rmse<<','<<t<<','<<referenceOverflow_<<','<<valid<<'\n';
+                prevValid=valid;prev=std::move(im);prevRef=std::move(ref);
             }
             setCasePose(c,0);historyFrames_=0;phase_=0;
         }
         void stopBenchmark() {
-            benchmarkRunning_=false; raw_.close(); summary_.close(); quality_.close();stagesOut_.close();memoryOut_.close();sequenceOut_.close();ablation_=0;transparentMotionOffset_=glm::vec3(0.f);
+            benchmarkRunning_=false; raw_.close(); summary_.close(); quality_.close();stagesOut_.close();memoryOut_.close();sequenceOut_.close();overdrawOut_.close();workloadOut_.close();ablation_=0;aoMode_=0;aoDebug_=false;transparentMotionOffset_=glm::vec3(0.f);
             {std::ofstream status(output_/"status.txt");status<<"completed_cases="<<caseIndex_<<"\nplanned_cases="<<cases_.size()<<"\ncomplete="<<(caseIndex_==cases_.size())<<"\n";}
             if(!launchOptions_.profile.empty()) glfwSetWindowShouldClose(window(),GLFW_TRUE);
             else restoreSize_=true;
@@ -1581,6 +1738,8 @@ namespace {
         LaunchOptions launchOptions_;
         std::filesystem::path root_,output_;
         gfx::research::Shader opaqueShader_,patternOpaqueShader_,patternCaptureShader_,patternCoverageShader_,patternDepthCaptureShader_,patternDepthCoverageShader_,patternResolveShader_,patternOrderedShader_,patternBinnedShader_,rawDitherShader_,layeredSupportShader_,deferredLightingShader_,forwardShader_,depthPeelShader_,depthPeelAccumulateShader_,depthPeelResolveShader_,wboitShader_,wboitResolveShader_,layeredWboitShader_,globalRevealShader_,layeredResolveShader_,displayShader_;
+        gfx::research::Shader overdrawShader_,ssaoLightingShader_;
+        GLuint aoMap_=0;int aoMode_=0;bool aoDebug_=false;float aoStrength_=0.75f,historyAoStrength_=-1.f;
         gfx::research::Shader deferredDitherShader_,deferredDitherFilter_,ablationShader_,stochasticShader_,hybridTailShader_,hybridResolveShader_;
         gfx::research::Framebuffer opaqueGBuffer_,opaqueLit_,layeredSupportTarget_,resultTarget_,referenceTarget_,depthPeelA_,depthPeelB_,depthPeelAccum_;
         gfx::alpha::WboitTarget wboitTarget_;
@@ -1592,7 +1751,7 @@ namespace {
         bool profileStages_=false;
         GLuint coverageMask_=0,benchmarkQuery_=0,historyTexture_=0;
         int historyFrames_=0,phase_=0;
-        std::array<int,7> historyState_{};
+        std::array<int,9> historyState_{};
         float historyAlpha_=-1.0f;
         glm::mat4 historyVP_{0.0f};
         glm::vec3 historyMotion_{0.0f};
@@ -1604,7 +1763,8 @@ namespace {
         gfx::alpha::TexturedObjScene sponza_;
         gfx::research::Model dragon_;
         gfx::research::Model suzanne_;
-        gfx::research::Model teapot_;
+        gfx::research::Model teapot_, bunny_;
+        bool bunnyLoaded_=false;
         gfx::research::Texture2D curtainTexture_;
         gfx::research::Texture2D foliageTexture_;
         gfx::research::OrbitCamera camera_;
@@ -1613,8 +1773,8 @@ namespace {
         bool cameraMouseCaptured_ = false;
         bool cameraResetPressed_ = false;
         glm::vec3 transparentMotionOffset_ = glm::vec3(0.0f);
-        int method_=METHOD_PATTERN_SORTED;
-        int kernel_=3,alphaMode_=0,lightCount_=12,transparentGeometry_=6,transparentLayers_=4;
+        int method_=METHOD_PATTERN_BINNED;
+        int kernel_=4,alphaMode_=0,lightCount_=12,transparentGeometry_=6,transparentLayers_=4;
         float alpha_=0.55f,wboitDepthExponent_=2.0f,layeredDepthSpan_=12.0f;
         bool showSponza_ = true;
         bool sponzaLoaded_ = false;
@@ -1630,9 +1790,10 @@ namespace {
         std::vector<double> samples_;
         std::string referencePair_;
         std::vector<float> cachedReference_,cachedAccum_;
-        std::ofstream raw_,summary_,quality_,stagesOut_,memoryOut_,sequenceOut_;
+        std::ofstream raw_,summary_,quality_,stagesOut_,memoryOut_,sequenceOut_,overdrawOut_,workloadOut_;
+        bool measureOverdraw_=false;
         std::array<GLuint,10> stageQueries_{};std::array<bool,5> stageUsed_{};
-        bool recordStages_=false,referenceOverflow_=false,cachedOverflow_=false;
+        bool recordStages_=false,referenceOverflow_=false,cachedOverflow_=false,cachedReferenceMismatch_=false;
         GLuint peelProbe_=0;int ablation_=0;
         std::size_t caseIndex_=0;
         int warmupLeft_=0;
@@ -1643,6 +1804,10 @@ namespace {
         for(int i=1;i<argc;++i) {
             const std::string_view a(argv[i]);
             if(a=="--benchmark-quick") o.profile="quick";
+            else if(a=="--benchmark-ssao") o.profile="ssao";
+            else if(a=="--benchmark-ssao-preview") o.profile="ssao-preview";
+            else if(a=="--benchmark-scenes") o.profile="scenes";
+            else if(a=="--benchmark-scenes-preview") o.profile="scenes-preview";
             else if(a=="--benchmark-paper-preview") o.profile="paper-preview";
             else if(a=="--benchmark-paper"||a=="--benchmark-publication"||a=="--benchmark-suite") o.profile="paper";
             else if(a.starts_with("--benchmark-pattern=")) o.profile=a.substr(std::string_view("--benchmark-pattern=").size());

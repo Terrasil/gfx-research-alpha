@@ -31,10 +31,10 @@ with (root/'timing_raw.csv').open(newline='') as f:
     for r in csv.DictReader(f):
         if math.isfinite(numeric(r,'gpu_ms')) and numeric(r,'gpu_ms')>0:raw[trial(r)]+=1
 missing=set(planned)-set(done);extra=set(done)-set(planned);duplicates=[k for k,n in done.items() if n!=1];bad=[k for k,n in planned.items() if raw[k]!=n];invalid_times=[trial(r) for r in tim if not math.isfinite(numeric(r,'median_ms')) or numeric(r,'median_ms')<=0]
-qkeys=Counter(key(r) for r in quality);missing_q={k[:4] for k in planned if k[4]==0}-set(qkeys);duplicate_q=[k for k,n in qkeys.items() if n!=1]
+qkeys=Counter(key(r) for r in quality);missing_q={k[:4] for k in planned if k[4]==0 and not k[0].endswith(('-ao1','-ao2'))}-set(qkeys);duplicate_q=[k for k,n in qkeys.items() if n!=1]
 invalid_ref=sum(r.get('reference_valid','1')!='1' for r in quality)
 empty_roi=sum(numeric(r,'roi_fraction')==0 for r in quality)
-report=f'Planned trials: {len(planned)}\nCompleted: {len(done)}\nMissing: {len(missing)}\nUnexpected: {len(extra)}\nDuplicate trials: {len(duplicates)}\nIncorrect raw counts: {len(bad)}\nInvalid timings: {len(invalid_times)}\nMissing quality cases: {len(missing_q)}\nDuplicate quality cases: {len(duplicate_q)}\nQuality rows with reference overflow: {invalid_ref}\nQuality rows with empty reference ROI: {empty_roi}\n'
+report=f'Planned trials: {len(planned)}\nCompleted: {len(done)}\nMissing: {len(missing)}\nUnexpected: {len(extra)}\nDuplicate trials: {len(duplicates)}\nIncorrect raw counts: {len(bad)}\nInvalid timings: {len(invalid_times)}\nMissing quality cases: {len(missing_q)}\nDuplicate quality cases: {len(duplicate_q)}\nQuality rows with invalid reference (overflow or count mismatch): {invalid_ref}\nQuality rows with empty reference ROI: {empty_roi}\n'
 (root/'validation.txt').write_text(report,encoding='utf-8');print(report,end='')
 if (missing or extra or duplicates or bad or invalid_times or missing_q or duplicate_q) and not args.allow_partial:raise SystemExit('Incomplete/invalid run. Use --allow-partial for exploratory analysis only.')
 # Exclude incomplete or duplicated trials even in exploratory mode.
@@ -55,7 +55,7 @@ for k,rs in sorted(by.items()):
 write('publication_cases.csv',rows,fields)
 # Per experiment summaries, no ratios between unpaired scenes; all quality scores from non-overflow references.
 agg=defaultdict(list)
-for r in rows:agg[(r['experiment'],r['method'],r['kernel'],r['ablation'])].append(r)
+for r in rows:agg[(r['experiment']+('-ao1' if r['pair_id'].endswith('-ao1') else '-ao2' if r['pair_id'].endswith('-ao2') else '-ao0' if r['experiment']=='E14-ssao' else ''),r['method'],r['kernel'],r['ablation'])].append(r)
 summary=[]
 for k,rs in sorted(agg.items()):
     summary.append(dict(zip(['experiment','method','kernel','ablation'],k))|{'scene_count':len(rs),'paired_wboit_count':len(valid([numeric(r,'wboit_speedup') for r in rs])),'median_gpu_ms_across_scenes':med(valid([numeric(r,'median_ms') for r in rs])),'median_wboit_speedup':med(valid([numeric(r,'wboit_speedup') for r in rs])),'median_roi_rmse':med(valid([numeric(r,'roi_rmse') for r in rs])),'median_edge_rmse':med(valid([numeric(r,'edge_rmse') for r in rs])),'median_ms_ssim':med(valid([numeric(r,'ms_ssim') for r in rs]))})
@@ -65,6 +65,6 @@ for r in stages:sg[(*key(r),r['stage'])].append(numeric(r,'gpu_ms'))
 write('stage_summary.csv',[dict(zip(['pair_id','method','kernel','ablation','stage'],k))|{'median_ms':med(valid(v)),'samples':len(v)} for k,v in sorted(sg.items())],['pair_id','method','kernel','ablation','stage','median_ms','samples'])
 tg=defaultdict(list)
 for r in temporal:
-    if r['reference_overflow']=='0':tg[(*key(r),r['sequence'])].append(r)
+    if r['reference_overflow']=='0' and r.get('reference_valid','1')=='1':tg[(*key(r),r['sequence'])].append(r)
 write('temporal_summary.csv',[dict(zip(['pair_id','method','kernel','ablation','sequence'],k))|{'valid_frames':len(v),'median_rmse':med(valid([numeric(r,'rmse') for r in v])),'median_temporal_residual_rmse':med(valid([numeric(r,'temporal_residual_rmse') for r in v])),'last_frame_rmse':numeric(max(v,key=lambda r:int(r['frame'])),'rmse')} for k,v in sorted(tg.items())],['pair_id','method','kernel','ablation','sequence','valid_frames','median_rmse','median_temporal_residual_rmse','last_frame_rmse'])
 print('Wrote publication_cases.csv, experiment_summary.csv, stage_summary.csv, temporal_summary.csv. Speedup >1 means baseline slower than tested method. CI uses paired run medians, not individual frames.')

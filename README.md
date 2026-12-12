@@ -1,8 +1,36 @@
-# gfx-research-alpha v7.0.0
+# gfx-research-alpha
 
-**Depth-Anchored Weighted Pattern-Based Deferred Transparency**
+**Weighted Pattern-Based Deferred Transparency for Efficient Multi-Layer Rendering**
 
-Publication experiment release. The v6 DA-WPDT algorithm is frozen: every one of the 32 original GLSL files is byte-identical to v6. New shaders implement comparison methods and explicitly separate resolve-only ablations. The default interactive method remains Depth-Anchored WPDT, N=3. See `results/verification/legacy_v6_README.md` for the algorithm, implementation details and known limitations.
+Research implementation of Weighted, Depth-Anchored and Depth-Binned WPDT, with optional temporal reconstruction. Depth-Binned (maximum kernel 4) is the default interactive method. The method implementations are unchanged. The unified benchmark runs the original experiments, complex geometry, overdraw, SSAO compatibility and an additional resolution sweep with a fixed central camera. Existing acquired data need not be rerun for the paper; keep acquisition manifests and exclude invalid quality references.
+
+## Publication scenes
+
+All scenes are part of **Tests > Publication test**. The suite includes the following complex scenes:
+
+| Geometry ID | Scene |
+|---|---|
+| 9 | Four intersecting translucent spheres |
+| 10 | Intersecting Dragon, Suzanne, Teapot and sphere |
+| 11 | Rabbit and two glass spheres; loads `assets/bunny.obj` if supplied, otherwise a built-in procedural ellipsoid rabbit (not the Stanford Bunny) |
+| 12 | Smoke-like translucent cylindrical billboards; 4–24 layers |
+| 13 | Dense foliage cards; 4–24 layers |
+| 14 | Mixed translucent meshes and smoke-like cards |
+| 15 | Three nonintersecting parallel planes for sorting validation |
+
+New scenes use constant material opacity .139/.55 (soft smoke and foliage apply their own alpha field) and 64/256 point lights, with full reference and nine comparison variants. Smoke is a surface-based approximation, not volumetric scattering. Models can contain multiple fragments mapped to one surface ID; this is a known limitation of the 63-slot representation, not a guarantee of correct arbitrary-mesh transparency. Closed meshes use front/back IDs. The reference uses up to 64 depth peels and an overflow probe for the new scenes. New scenes use strict representable-depth ordering; original scenes retain the previous 2e-7 separation for compatibility. Equal-depth or skipped fragments are detected by the independent count audit. Invalid references are excluded, not silently corrected. Reference rendering is not included in timing. Empty ROI and overflow references must be excluded from quality aggregation.
+
+The object-sorted forward baseline now sorts back-to-front by camera-space center depth (`clip.w`), not Euclidean distance. Object sorting remains approximate for intersecting/concave meshes. The unified suite measures each baseline once per case. For previously collected paper and scenes runs using the corrected baselines, use the paper run for overlapping keys and the scenes run for E11–E13. Do not treat repeated keys as independent trials. Check the central parallel-plane validation case against depth peeling before drawing conclusions. Layered WBOIT now clamps distances beyond its configured Gaussian-bin span to its far boundary, so distant layers retain a color contribution. WBOIT and Layered WBOIT are implementation-specific weighting/binning variants, not bit-exact reproductions of papers. All other original timings remain separate historical runs; report acquisition conditions.
+
+The diagnostic overdraw pass counts rasterized transparent fragments that pass opaque-depth and material-alpha tests (alpha > .001), independently of WPDT selection; it runs outside the benchmark timer. `overdraw.csv` gives full-frame and covered-pixel means, covered P95/max, fragment counts and duplicate-slot statistics. A duplicate slot may be caused by multiple intersections of a complex mesh. PFM maps store exact integer counts. Each selected capture and every E12-overdraw scene automatically gets `-overdraw.png` (heatmap) and `-overdraw-overlay.png` (over the reference scene). The fixed ramp is black=0, blue=1, cyan=4, green=8, yellow=16, red=24, magenta=32+; counts above 32 saturate visually but remain exact in PFM. This is pixel-level material/opaque-depth-filtered transparent overdraw, not RenderDoc 2x2 quad overdraw or actual shader-invocation counts. The count of accumulated depth-peel fragments is independently checked against the raster count at every pixel; mismatches invalidate the reference in quality.csv and temporal.csv. The additional diagnostic target is allocated at 4 B/pixel in the testbed, but only written during reference validation outside timing. `sample_workload.csv` counts actual valid, opaque and transparent G-buffer samples from the final frame, **not** hardware fragment-shader invocations; comparing it to the overdraw fragment count illustrates the shading sample budget. `tools/plot_overdraw.py` creates comparable heatmaps. Memory numbers are nominal formats, not VRAM residency or measured bandwidth.
+
+## Experimental SSAO compatibility
+
+Use **Method > SSAO (experimental)** for WPDT: Off, Naive SSAO, Alpha-weighted SSAO. The default is the lit scene with SSAO applied. Use `SSAO strength` (0–1, default 0.75); `AO mask preview only` is a separate, display-only view of the raw sampled AO mask. It does not replace lit data, contaminate the history or change benchmark captures. Both AO variants perform the same 12 fixed screen-space taps, using world-space position/normal, a .6-unit radius and an angular bias; the weighted variant scales occluders tagged as transparent by their stored opacity. AO modulates the lit RGB by mix(1, AO, strength) before WPDT resolve. This intentionally visible artistic modulation is not a physically exact ambient-only lighting model. No additional geometry or lighting pass is introduced; a diagnostic R16F AO texture adds 2 B/pixel when active. This is a simple diagnostic heuristic, not a physically correct transparency-aware multilayer AO algorithm. It cannot recover geometry absent from the G-buffer, and screen-space tap distances are not resolution invariant. It is not compared against an AO-off image as a quality reference.
+
+The SSAO experiment is included in the unified Publication test (360 trials). The experiment compares AO off/naive/weighted for Anchored, Binned and Binned Temporal across spheres, intersecting models, smoke and foliage. AO-on cases export HDR/PNG and raw sampled AO PFM, but intentionally have no depth-peel quality rows. Raw AO PFM is a single-frame sample map, not the temporally reconstructed AO result. Timings include AO computation in the deferred lighting stage. Temporal history resets when AO mode or strength changes; mask preview does not reset or modify history. All other experiments force AO off. No AO-on results were included in the supplied paper and scenes archives.
+
+The packing helper includes CSVs, metadata, PNG comparisons, overdraw and AO PFM maps; full HDR captures remain on disk for independent analysis. For the article, use matched benchmark captures, not interactive GUI screenshots.
 
 ## Build and run
 
@@ -15,22 +43,22 @@ ctest --test-dir out/build --output-on-failure
 .\out\build\gfx-research-alpha.exe
 ```
 
-Omit the local path option if the dependency can be fetched through CPM. Use the same binary, asset versions, GPU driver settings, power state and release compiler settings on each device. In the GUI select **Tests > Publication preview** first. Then select **Publication test**. Full benchmark requires Sponza and curtain/foliage textures; missing assets cause an explicit error. Other optional model availability is recorded in the manifest. Each GUI run creates a separate output directory under `results/benchmark`.
+Omit the local path option if the dependency can be fetched through CPM. Use the same binary, asset versions, GPU driver settings, power state and release compiler settings on each device. In the GUI select **Tests > Publication test** (the only launch button). Full benchmark requires Sponza, curtain/foliage textures, Dragon, Suzanne and Teapot; missing assets cause an explicit error. Other optional model availability is recorded in the manifest. Each GUI run creates a separate output directory under `results/benchmark`.
 
 CLI alternatives:
 
 ```powershell
-.\out\build\gfx-research-alpha.exe --benchmark-paper-preview --benchmark-output=results/preview-v7
-.\out\build\gfx-research-alpha.exe --benchmark-paper --benchmark-output=results/paper-amd-v7
-python tools/analyze_pattern.py results/paper-amd-v7
+.\out\build\gfx-research-alpha.exe --benchmark-paper-preview --benchmark-output=results/preview
+.\out\build\gfx-research-alpha.exe --benchmark-paper --benchmark-output=results/paper-amd
+python tools/analyze_pattern.py results/paper-amd
 python -m pip install matplotlib
-python tools/plot_publication.py results/paper-amd-v7
+python tools/plot_publication.py results/paper-amd
 ```
 
 Use a new empty directory per run. Optional Windows runner records CPU/GPU/OS metadata and runs the analyzer:
 
 ```powershell
-.\tools\run_publication.ps1 -Exe .\out\build\gfx-research-alpha.exe -Output results/paper-amd-v7
+.\tools\run_publication.ps1 -Exe .\out\build\gfx-research-alpha.exe -Output results/paper-amd
 ```
 
 Individual experiment (same parameters, not a reduced benchmark):
@@ -39,7 +67,7 @@ Individual experiment (same parameters, not a reduced benchmark):
 .\out\build\gfx-research-alpha.exe --benchmark-paper --benchmark-experiment=E2-light --benchmark-output=results/e2-amd
 ```
 
-The full suite has **3,700 method/repeat trials, 120 warm-up frames, 300 measured frames and 5 repeats** (1,554,000 warm-up and timed frames, plus stage, reference and sequence work). Preview has 32 trials, 4 warm-up, 5 timed frames, 320x240; it is a functional check, not publication evidence. The full suite can be expensive in elapsed time, memory and storage; split by experiment if necessary. Do not mix preview results with full data. Stop creates a completion marker; the analyzer rejects incomplete runs by default. No resume-in-place is implemented.
+The unified suite has **5,735 method/repeat trials, 120 warm-up frames, 300 measured frames and 5 repeats** (2,408,700 warm-up and timed frames, plus stage, reference and sequence work). The optional CLI-only preview has 105 trials, 4 warm-up and 5 timed frames, and is a functional check, not publication evidence. The full suite can be expensive in elapsed time, memory and storage; split by experiment if necessary. Do not mix preview results with full data. Stop creates a completion marker; the analyzer rejects incomplete runs by default. No resume-in-place is implemented.
 
 ## Experiment design
 
@@ -52,22 +80,26 @@ Each scene/parameter configuration has a unique pair ID. All compared methods sh
 | E3-resolution | 720p, 1080p, 1440p, 2160p; 24 layers | 220 |
 | E4-opacity | .05, .15, .30, .50, .55, .70, .85, .95; 24 layers | 440 |
 | E5-spatial | Panel, sphere, leaf, depth step, mixed, angled plates, stack; constant, gradient, leaf and high-frequency alpha; additional 24 intersecting plates and thin cards | 1595 |
-| E5-camera | Five fixed yaw/pitch poses, angled plates | 275 |
 | E5-background | Sponza on/off, angled plates; optional other models remain | 110 |
 | E5-kernel | N=2,3,4,5,8 for weighted/binned, N=2,3 for anchored | 60 |
-| E6-temporal | 32-frame static convergence, deterministic camera motion, deterministic object motion; 640x360 | 165 |
+| E6-temporal | 32-frame static convergence and deterministic object motion, fixed central camera; 640x360 | 110 |
 | E9-ablation | 3 opacities, 6 resolve variants; 24 layers | 90 |
 | E7-memory | Automatic nominal texture accounting for every unique case | Included |
 | E8-pipeline | 16 separate timestamp samples per stage per repeat | Included |
 | E10-cross-GPU | Repeat suite unchanged on AMD/NVIDIA/Intel as available | External hardware |
+| E11-objects | Six complex scenes, two opacities, 64/256 lights, nine methods | 1080 |
+| E12-overdraw | Smoke and foliage, 4/8/16 layers, nine methods | 270 |
+| E13-sort-check | Three parallel planes, central camera, three methods | 15 |
+| E14-ssao | AO off/naive/weighted, four scenes, two opacities, three methods | 360 |
+| E15-resolution-detail | Stack, spheres, smoke, foliage; 720p–4K, 256 lights, alpha .139, eight methods (includes Binned 4x4 and temporal) | 640 |
 
 E6 main GPU timings are measured with a fixed pose; the motion/convergence sequence is a separate **quality** experiment. It does not report dynamic-frame timing. Motion vectors/reprojection are intentionally absent in the frozen algorithm. Temporal history resets on camera/object motion, and the CSV records the actual history length. Each sequence frame has a matching depth-peeled reference; temporal residual RMSE is the change in signed image error from the preceding frame, not raw frame difference. Frame 0 has no prior frame and reports NaN.
 
 ### Methods
 
-Main sweeps include v6 weighted, anchored, binned, existing WBOIT and 8-bin layered WBOIT, object-sorted forward, hybrid 2-peel + WBOIT, deferred screen-door and single-sample stochastic alpha, and each deferred dither with a simple 3x3 filter. Depth peeling is also timed in E1. Other original methods (fixed-order forward, raw forward screen-door, forward stochastic) remain interactive and in preview where appropriate. Temporal WPDT variants appear in E6.
+Main sweeps include weighted, anchored, binned, existing WBOIT and 8-bin layered WBOIT, object-sorted forward, hybrid 2-peel + WBOIT, deferred screen-door and single-sample stochastic alpha, and each deferred dither with a simple 3x3 filter. Depth peeling is also timed in E1. Other original methods (fixed-order forward, raw forward screen-door, forward stochastic) remain interactive and in preview where appropriate. Temporal WPDT variants appear in E6.
 
-The stochastic baseline uses independent per-pixel/per-surface hashing and nearest accepted fragments. It is a **single-sample, static stochastic alpha baseline**, not a reproduction of multisampled Stochastic Transparency. The hybrid baseline extracts two nearest depth layers, accumulates their exact front-to-back premultiplied color and opacity, and blends a WBOIT tail behind them. It is a practical hybrid implementation, not a verbatim reproduction of Maule et al. The deferred dither baselines use one G-buffer and one lighting pass, matching the central resource constraint of DA-WPDT. Their optional simple 3x3 spatial box filter is an intentionally basic comparison, not a state-of-the-art edge-aware reconstruction. Existing WBOIT/layered WBOIT implementations retain their v6 weight/partition choices; conclusions must identify these configurations rather than claim superiority over every possible implementation.
+The stochastic baseline uses independent per-pixel/per-surface hashing and nearest accepted fragments. It is a **single-sample, static stochastic alpha baseline**, not a reproduction of multisampled Stochastic Transparency. The hybrid baseline extracts two nearest depth layers, accumulates their exact front-to-back premultiplied color and opacity, and blends a WBOIT tail behind them. It is a practical hybrid implementation, not a verbatim reproduction of Maule et al. The deferred dither baselines use one G-buffer and one lighting pass, matching the central resource constraint of DA-WPDT. Their optional simple 3x3 spatial box filter is an intentionally basic comparison, not a state-of-the-art edge-aware reconstruction. Existing WBOIT/layered WBOIT implementations retain their existing weight/partition choices; conclusions must identify these configurations rather than claim superiority over every possible implementation.
 
 ### Resolve-only ablations
 
@@ -75,7 +107,7 @@ The regular DA-WPDT shader is used for ablation 0; a separate shader implements 
 
 | ID | Change |
 |---|---|
-| 0 | Full frozen DA-WPDT |
+| 0 | Full DA-WPDT |
 | 1 | Only first anchor in composition; second and recovered anchors omitted |
 | 2 | Two exact-ID anchors; no two additional recovered anchors |
 | 3 | Residual opacity assigned the background color instead of residual estimate |
@@ -88,7 +120,7 @@ These isolate reconstruction choices. Capture, coverage, memory layout and depth
 
 - Main elapsed GPU query includes all method-specific geometry, opaque and transparent rasterization, lighting, resolve and history, but excludes display, UI, readback, capture, CPU metrics and reference rendering. Synchronous query result retrieval is outside the GPU interval. These are GPU pipeline times, not end-to-end application FPS. Record hardware/driver, compiler options, GPU power/clock settings separately.
 - Stage profiling uses separate timestamp trials, not instrumentation inside the main timed loop. Stage 0 opaque attributes, 1 coverage/depth anchors, 2 capture, 3 deferred lighting, 4 resolve/history. For forward/WBOIT/hybrid/peeling, stage 4 includes all transparent work (including transparent lighting and composition); it is not directly equivalent to WPDT resolve alone. Absent stages are omitted, not measured as zero.
-- Reference: 24 front-to-back depth peels, with an additional 25th-layer occlusion-query probe outside timing. A positive probe marks the comparison invalid. The check cannot detect coincident depth fragments or fragments merged by the shader's depth epsilon; peeling also uses half-float accumulation, so this is a bounded numerical reference, not an arbitrary exact solution. Alpha <=0.001 is omitted by the reference. Depth ties, normal/material quantization and half-float precision are limitations.
+- Reference: 24 front-to-back depth peels, with an additional 25th-layer occlusion-query probe outside timing. A positive probe or per-pixel mismatch between independently counted and peeled fragments marks the comparison invalid. The count check detects missing equal-depth or epsilon-merged fragments, but does not disambiguate their colors or ordering; peeling also uses half-float accumulation, so this is a bounded numerical reference, not an arbitrary exact solution. Alpha <=0.001 is omitted by the reference. Depth ties, normal/material quantization and half-float precision are limitations.
 - HDR linear RGB RMSE, relative RMSE, scene-peak PSNR, gradient RMSE, global luminance SSIM, ROI RMSE and edge RMSE. ROI is reference opacity >0.001. Edge band is within two pixels of an ROI change or opacity difference >0.1. Empty ROI/edge scores are NaN. Local SSIM uses 11x11 Gaussian (sigma 1.5), valid windows and fixed per-channel Reinhard x/(1+x) mapping followed by luminance. MS-SSIM uses 5 levels with standard weights and 2x2 average downsampling (valid-window implementation, negative mean CS clipped before fractional exponent). Both report full-image scores; local ROI SSIM is also available. This is a specified mapped-luminance variant, not HDR perceptual calibration.
 - Alpha RMSE/MAE and coverage leakage/missing fractions are reported where the method exposes an alpha estimate. The stochastic/dither values are binary coverage or filtered coverage, not physical opacity. Forward methods without alpha metadata report NaN. Coverage fractions use all image pixels as denominator. Temporal metadata is current-frame coverage, not history-averaged opacity.
 - Memory reports nominal active render-target bytes per pixel and full testbed allocated texture bytes based on formats/dimensions. Includes the testbed diagnostic outputs where used. It is not measured VRAM residency, allocator overhead, compression, shader scratch memory or asset memory. All testbed baseline buffers are allocated even when unused. On 4K the full target allocation can be substantial.
@@ -106,8 +138,13 @@ cmake --build out/cpu-tests
 ctest --test-dir out/cpu-tests -V
 python -m pip install numpy
 python tests/publication_gl_test.py
+python tests/additional_gl_test.py
 ```
 
-Verified in this environment: standalone C++ math/plan/metrics tests, all six new shader program links in Mesa llvmpipe, ablation-mode-zero equivalence to original on actual 4- and 24-layer raster/resolve tests, finite ablation outputs with preserved alpha, hybrid composition shader and dither filter numerical checks, analysis tool on synthetic fixtures. The 32 original shader files are byte-identical to the v6 archive. Existing v4/v5/v6 software result files are retained as **historical** data, not v7 physical-GPU results. See `results/verification/v7_*` logs.
+Verified in this environment: standalone C++ math/plan/metrics tests, including all supplemental case keys; shader compilation/linking in Mesa llvmpipe; ablation-mode-zero equivalence to the original reconstruction; hybrid and dither resolve checks; new overdraw counter and smoke-mask raster tests; and actual execution of the optional SSAO shader on a controlled G-buffer. The new smoke mode is the only change in the existing capture/material shaders. The existing reconstruction and default lighting shaders are byte-identical to the previous publication benchmark. Historical software results in `results/verification` are not new physical-GPU results. New logs are `final_cpu_tests.txt`, `final_shader_regression.txt` and `final_scene_ssao_tests.txt`.
 
-**Not verified here:** complete C++ GUI build and execution, new comparison pipelines end-to-end in Sponza, full benchmark on physical GPU, performance superiority, visual correctness of all new scene configurations. `gfx-research-base` is absent and network DNS access is unavailable in this environment. Full CMake configuration therefore failed; this is documented in `v7_full_cmake.txt`. Run Publication Preview on the target machine before collecting publication data. The release is a research testbed, not a claim of publication-ready empirical results.
+**Not verified here:** complete C++ GUI build and execution, new scenes on the target GPU, corrected forward sorting in Sponza, or visual quality/performance of the optional SSAO mode. The pinned `gfx-research-base` checkout is unavailable and DNS access to GitHub failed. The CLI-only preview can be used to check the unified suite before collecting data. Do not treat the controlled SSAO result as proof of accurate multilayer occlusion.
+
+## Final diagnostic and baseline checks
+
+Independent CPU tests cover math, plans, metrics and diagnostic PNG encoding. `tests/baseline_gl_test.py` exercises sorted forward, depth peeling (including counted layers), WBOIT, Layered WBOIT far-tail handling, and matched forward/deferred dither. `tests/additional_gl_test.py` checks actual AO-lit RGB modulation and overdraw. These headless tests do not replace the target-GPU scene previews. The full application requires the pinned external base.

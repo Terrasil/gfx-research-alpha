@@ -20,6 +20,7 @@ uniform int uAlphaMode;
 uniform int uLightCount;
 uniform int uUseBaseTexture;
 uniform int uFirstLayer;
+uniform int uStrictDepth;
 
 float materialAlpha(vec2 uv) {
     float a = uAlpha;
@@ -32,6 +33,11 @@ float materialAlpha(vec2 uv) {
     } else if (uAlphaMode == 3) {
         float cells = 0.55 + 0.45 * sin(uv.x * 18.0) * sin(uv.y * 22.0);
         a *= cells;
+    } else if (uAlphaMode == 4) {
+        vec2 p = uv * 2.0 - 1.0;
+        float envelope = 1.0 - smoothstep(0.10, 1.0, length(p));
+        float density = 0.72 + 0.28 * sin(p.x*7.0 + sin(p.y*4.0))*cos(p.y*6.0 - p.x*2.0);
+        a *= envelope * density;
     }
     if (uUseBaseTexture != 0) a *= texture(uBaseTexture, uv).a;
     return clamp(a, 0.0, 1.0);
@@ -80,7 +86,7 @@ void main() {
     if (uFirstLayer == 0) {
         float prevDepth = texelFetch(uPrevDepth, pixel, 0).r;
         // Previous peel target is cleared to 1.0 where no fragment existed.
-        if (prevDepth >= 1.0 - 1e-7 || gl_FragCoord.z <= prevDepth + 2e-7) discard;
+        if (prevDepth >= 1.0 - 1e-7 || gl_FragCoord.z <= prevDepth + (uStrictDepth != 0 ? 0.0 : 2e-7)) discard;
     }
 
     float alpha = materialAlpha(v.uv);
