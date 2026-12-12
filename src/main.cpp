@@ -2,6 +2,7 @@
 #include "publication_plan.hpp"
 #include "publication_metrics.hpp"
 #include "overdraw_preview.hpp"
+#include "gallery_mesh.hpp"
 
 #include <chrono>
 #include <bit>
@@ -80,7 +81,7 @@ namespace {
         "high-frequency", "soft-smoke"
     };
 
-    constexpr std::array<const char*, 16> TRANSPARENT_GEOMETRY_LABELS = {
+    constexpr std::array<const char*, 18> TRANSPARENT_GEOMETRY_LABELS = {
         "Glass panel",
         "Sphere",
         "Leaf card",
@@ -91,10 +92,11 @@ namespace {
         "Intersecting stack",
         "Thin card stack",
         "Intersecting spheres", "Intersecting dragon / Suzanne / teapot", "Rabbit and glass spheres",
-        "Smoke-like translucent cards", "Dense foliage", "Mixed meshes and smoke", "Parallel sorting validation"
+        "Smoke-like translucent cards", "Dense foliage", "Mixed meshes and smoke", "Parallel sorting validation",
+        "Gallery / Glass iris", "Gallery / Mountain relief"
     };
 
-    constexpr std::array<const char*, 16> TRANSPARENT_GEOMETRY_IDS = {
+    constexpr std::array<const char*, 18> TRANSPARENT_GEOMETRY_IDS = {
         "panel",
         "sphere",
         "leaf-card",
@@ -105,7 +107,7 @@ namespace {
         "intersecting-stack",
         "thin-card-stack",
         "intersecting-spheres", "intersecting-models", "rabbit-spheres",
-        "smoke-cards", "dense-foliage", "models-smoke", "parallel-validation"
+        "smoke-cards", "dense-foliage", "models-smoke", "parallel-validation", "glass-iris", "mountain-relief"
     };
 
     constexpr glm::vec3 SPONZA_GROUND_POSITION = {0.0f, 0.0f, 0.0f};
@@ -132,6 +134,9 @@ namespace {
         std::string profile;
         std::filesystem::path benchmarkOutput = "results/benchmark";
         std::string experimentFilter;
+        int galleryWidth=0;
+        bool nullContext=false;
+        std::filesystem::path galleryRoot="results/gallery";
     };
     struct BenchmarkCase {
         std::string pairId;
@@ -421,8 +426,8 @@ namespace {
         explicit AlphaResearch(LaunchOptions options) :
             Application({
                 .title = "gfx-research-alpha",
-                .width = 1600,
-                .height = 900,
+                .width = options.galleryWidth?options.galleryWidth:1600,
+                .height = options.galleryWidth?options.galleryWidth*9/16:900,
                 .vsync = false
             }),
             launchOptions_(std::move(options)) {}
@@ -435,6 +440,8 @@ namespace {
 
             plane_ = gfx::research::make_plane(20.0f, 8);
             card_ = gfx::research::make_plane(1.0f, 1);
+            gallery_.create();
+            gallery_.block=gfx::research::make_cube(1.f);
             sphere_ = gfx::research::make_uv_sphere(1.0f, 72, 36);
             sponzaLoaded_ = sponza_.load(gfx::research::model_path(gfx::research::ModelAsset::Sponza));
             dragonLoaded_ = dragon_.load(gfx::research::model_path(gfx::research::ModelAsset::Dragon));
@@ -608,13 +615,24 @@ namespace {
             }
 
             if (showSponza_ && sponzaLoaded_) {
-                const glm::mat4 model = fittedSceneTransform(sponza_, SPONZA_GROUND_POSITION, SPONZA_TARGET_SIZE, SPONZA_YAW_RADIANS);
+                // The Sponza OBJ includes a subfloor. Its courtyard sits 0.4663
+                // units above the bounding-box base at the original 14-unit scale.
+                const bool figure=figures::isFigure(transparentGeometry_);
+                const float galleryScale=2.85f;
+                const auto floor=figure?glm::vec3(0.f,-.4663f*galleryScale,0.f):SPONZA_GROUND_POSITION;
+                const glm::mat4 model = fittedSceneTransform(sponza_,floor,
+                    SPONZA_TARGET_SIZE*(figure?galleryScale:1.f),SPONZA_YAW_RADIANS);
                 shader.bind();
                 shader.set_mat4("uModel", model);
                 shader.set_mat4("uMvp", viewProjection * model);
                 shader.set_vec3("uEye", camera_.position());
                 shader.set_int("uPattern", 0);
                 sponza_.draw(shader);
+            }
+            if(figures::isFigure(transparentGeometry_)){
+                gallery_.pedestal(transparentGeometry_,sphere_,[&](const auto& mesh,const auto& transform,auto tint){
+                    drawOpaqueMesh(shader,mesh,transform,tint,.27f,0,viewProjection);
+                });
             }
             if (dragonLoaded_ && transparentGeometry_<9) {
                 drawOpaqueModel(
@@ -843,6 +861,11 @@ namespace {
                     const glm::vec3 colors[]={{.95f,.15f,.12f},{.12f,.90f,.20f},{.14f,.25f,.95f}};
                     verticalCard(center+axis*(.24f*float(i-1)),{1.45f,1.40f},yaw,colors[i],.35f,alpha_,0,nullptr,0u);
                 }
+            }
+            if(figures::isFigure(transparentGeometry_)){
+                gallery_.panes(transparentGeometry_,[&](const auto& mesh,const auto& transform,auto tint,int index){
+                    submit(mesh,transform,tint,.17f,alpha_,alphaMode_,nullptr,501u+unsigned(index));
+                });
             }
             if(nextSlot>64)throw std::runtime_error("Scene exceeds the 63 surface-slot budget");
             if(sorted){
@@ -1237,8 +1260,8 @@ namespace {
             return method_ == METHOD_DEPTH_PEEL_REFERENCE ? referenceTarget_.color(0) : rawDeferredDither(method_)?opaqueLit_.color(0):resultTarget_.color(0);
         }
 
-        void displaySelected(const int windowWidth, const int windowHeight) {
-            gfx::research::Framebuffer::bind_default();
+        void displaySelected(const int windowWidth, const int windowHeight, gfx::research::Framebuffer* photo=nullptr) {
+            if(photo)photo->bind();else gfx::research::Framebuffer::bind_default();
             glViewport(0, 0, windowWidth, windowHeight);
             glDisable(GL_DEPTH_TEST);
             glDisable(GL_BLEND);
@@ -1251,6 +1274,7 @@ namespace {
             fullscreen_.draw();
         }
 
+#include "gallery_controls.inl"
         void resetCamera(const bool releaseMouse = true) {
             camera_.set_target(SPONZA_ORBIT_CENTER);
             camera_.set_distance(DEFAULT_CAMERA_DISTANCE);
@@ -1258,6 +1282,7 @@ namespace {
             camera_.set_pitch(DEFAULT_CAMERA_PITCH);
             camera_.set_fov(DEFAULT_CAMERA_FOV);
             camera_.set_clip(DEFAULT_CAMERA_NEAR, DEFAULT_CAMERA_FAR);
+            if (!benchmarkRunning_ && figures::isFigure(transparentGeometry_)) figurePose();
             if (releaseMouse && cameraMouseCaptured_) {
                 if (glfwRawMouseMotionSupported()) glfwSetInputMode(window(), GLFW_RAW_MOUSE_MOTION, GLFW_FALSE);
                 glfwSetInputMode(window(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
@@ -1419,6 +1444,11 @@ namespace {
             stageEnd(4);
         }
         void on_frame(const gfx::research::FrameInfo& frame) override {
+            if(launchOptions_.galleryWidth){
+                exportFigures();
+                close();
+                return;
+            }
             if (restoreSize_) { restoreSize_=false; on_resize(frame.width,frame.height); }
             updateCamera(frame);
             if (benchmarkRunning_ && !caseApplied_) applyCase();
@@ -1441,6 +1471,15 @@ namespace {
                 if (gpuTimer_.has_result()) lastMs_=gpuTimer_.milliseconds();
             }
             displaySelected(frame.width,frame.height);
+            if(!benchmarkRunning_ && (saveClean_ || ImGui::IsKeyPressed(ImGuiKey_F9,false))){
+                saveClean_=false;
+                const auto name=std::string(TRANSPARENT_GEOMETRY_IDS[transparentGeometry_])+"-"+METHOD_IDS[method_]+"-"+
+                    std::to_string(std::chrono::system_clock::now().time_since_epoch().count())+".png";
+                const auto path=launchOptions_.galleryRoot/name;
+                if(!gfx::research::save_framebuffer_png(path,frame.width,frame.height))
+                    throw std::runtime_error("Cannot save clean capture");
+                std::cout<<path.string()<<'\n';
+            }
         }
         void on_gui(const gfx::research::FrameInfo& frame) override {
             if (!ImGui::Begin("Transparency Research")) { ImGui::End(); return; }
@@ -1470,7 +1509,17 @@ namespace {
                         ImGui::Text("Max local slots: %d",kernel_*kernel_-1);
                         ImGui::TextWrapped(anchoredMethod(method_) ? "Two exact + two approximate depth anchors; sampled residual, 2x2/3x3 micro-patterns." : binnedMethod(method_) ? "Eight depth strata; no per-layer sorting; designed for low-opacity stacks." : "One nearest sample per ID; all surfaces contribute coverage/revealage.");
                         ImGui::Combo("Alpha field",&alphaMode_,ALPHA_MODE_LABELS.data(),int(ALPHA_MODE_LABELS.size()));
-                        ImGui::Combo("Geometry",&transparentGeometry_,TRANSPARENT_GEOMETRY_LABELS.data(),int(TRANSPARENT_GEOMETRY_LABELS.size()));
+                        if(ImGui::Combo("Geometry",&transparentGeometry_,TRANSPARENT_GEOMETRY_LABELS.data(),int(TRANSPARENT_GEOMETRY_LABELS.size()))){
+                            if(figures::isFigure(transparentGeometry_))selectFigure(transparentGeometry_);
+                            else resetCamera();
+                        }
+                        if(figures::isFigure(transparentGeometry_)){
+                            if(ImGui::Button("Figure preset"))selectFigure(transparentGeometry_);
+                            ImGui::SameLine();
+                            if(ImGui::Button("Detail"))figurePose(true);
+                            if(!sponzaLoaded_)ImGui::TextDisabled("Sponza missing. Preview uses the floor.");
+                        }
+                        if(ImGui::Button("Save clean PNG (F9)"))saveClean_=true;
                         ImGui::SliderFloat("Opacity",&alpha_,0.0f,1.0f);
                         if ((transparentGeometry_>=6&&transparentGeometry_<=8)||transparentGeometry_==12||transparentGeometry_==13) ImGui::SliderInt("Layers",&transparentLayers_,1,MAX_TRANSPARENT_LAYERS);
                         ImGui::SliderInt("Point lights",&lightCount_,1,256);
@@ -1553,7 +1602,7 @@ namespace {
                             if (smoke && method>=METHOD_LAYERED_WBOIT && method<METHOD_DEPTH_PEEL_REFERENCE) continue;
                             for(int n:kernels) {
                                 if(!patternMethod(method) && n!=kernels.front()) continue;
-                                cases_.push_back({id,method,patternMethod(method)?n:0,geo,layers,am,l,w,h,repeat,smoke?4:(paper||stress)?32:16,smoke?5:(paper||stress)?60:20,repeat==0 && (smoke || stress || (am==0 && a==0.5f && l==lights.front() && w==res.front().first))});
+                                cases_.push_back({id,method,patternMethod(method)?n:0,geo,layers,am,l,w,h,repeat,smoke?4:(paper||stress)?32:16,smoke?5:(paper||stress)?60:20,a,repeat==0 && (smoke || stress || (am==0 && a==0.5f && l==lights.front() && w==res.front().first))});
                             }
                         }
                     }
@@ -1803,7 +1852,15 @@ namespace {
         LaunchOptions o;
         for(int i=1;i<argc;++i) {
             const std::string_view a(argv[i]);
-            if(a=="--benchmark-quick") o.profile="quick";
+            if(a=="--gallery")o.galleryWidth=1600;
+            else if(a.starts_with("--gallery=")||a.starts_with("--headless-gallery=")){
+                o.nullContext=a.starts_with("--headless-gallery=");
+                o.galleryWidth=std::stoi(std::string(a.substr(a.find('=')+1)));
+                if(o.galleryWidth<320 || o.galleryWidth>7680 || o.galleryWidth%16)
+                    throw std::runtime_error("Use --gallery=WIDTH with a multiple of 16 from 320 to 7680");
+            }
+            else if(a.starts_with("--gallery-out="))o.galleryRoot=std::string(a.substr(14));
+            else if(a=="--benchmark-quick") o.profile="quick";
             else if(a=="--benchmark-ssao") o.profile="ssao";
             else if(a=="--benchmark-ssao-preview") o.profile="ssao-preview";
             else if(a=="--benchmark-scenes") o.profile="scenes";
@@ -1815,7 +1872,22 @@ namespace {
             else if(a.starts_with("--benchmark-output=")) o.benchmarkOutput=std::string(a.substr(std::string_view("--benchmark-output=").size()));
             else throw std::runtime_error("Unknown argument: "+std::string(a));
         }
+        if(o.galleryWidth && !o.profile.empty())throw std::runtime_error("Use --gallery separately from benchmarks");
         return o;
     }
 }
-int main(int argc,char** argv) { return AlphaResearch{parseLaunchOptions(argc,argv)}.run(); }
+int main(int argc,char** argv) {
+    try {
+        auto options=parseLaunchOptions(argc,argv);
+        if(options.nullContext){
+            glfwInitHint(GLFW_PLATFORM,GLFW_PLATFORM_NULL);
+            if(!glfwInit())throw std::runtime_error("GLFW Null initialization failed");
+            glfwWindowHint(GLFW_CONTEXT_CREATION_API,GLFW_OSMESA_CONTEXT_API);
+            glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
+        }
+        return AlphaResearch{std::move(options)}.run();
+    } catch (const std::exception& e) {
+        std::cerr<<"Alpha: "<<e.what()<<'\n';
+        return 1;
+    }
+}

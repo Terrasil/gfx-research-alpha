@@ -55,6 +55,13 @@ if(NOT DEFINED GFX_RESEARCH_BASE_THIRD_PARTY_DIR)
     set(GFX_RESEARCH_BASE_THIRD_PARTY_DIR "${CMAKE_SOURCE_DIR}/thirdparty")
 endif()
 
+# Use GLAD from the active context. An OSMesa context has no GLX entry points.
+if(UNIX AND NOT APPLE AND TARGET gfx_research_imgui AND TARGET gfx_research_glad)
+    target_link_libraries(gfx_research_imgui PRIVATE gfx_research_glad)
+    target_compile_definitions(gfx_research_imgui PRIVATE IMGUI_IMPL_OPENGL_LOADER_CUSTOM)
+    target_compile_options(gfx_research_imgui PRIVATE -include glad/gl.h)
+endif()
+
 add_executable(gfx-research-alpha
     src/layered_wboit_target.cpp
     src/main.cpp

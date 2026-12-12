@@ -4,6 +4,21 @@
 
 Research implementation of Weighted, Depth-Anchored and Depth-Binned WPDT, with optional temporal reconstruction. Depth-Binned (maximum kernel 4) is the default interactive method. The method implementations are unchanged. The unified benchmark runs the original experiments, complex geometry, overdraw, SSAO compatibility and an additional resolution sweep with a fixed central camera. Existing acquired data need not be rerun for the paper; keep acquisition manifests and exclude invalid quality references.
 
+## Illustrated scenes
+
+In **Method** open **Geometry** and pick *Gallery / Glass iris* or *Gallery / Mountain relief*. **Figure preset** restores the camera, material and lighting. **Detail** moves closer. **F9** saves the frame without controls. The background uses Sponza from the pinned base project. The new meshes are generated locally.
+
+The exporter captures both installations with 64 lights, SSAO off and fixed opacity per scene. It saves depth peeling, WBOIT, eight-layer WBOIT, Depth-Binned WPDT (maximum kernel 4×4) and an overdraw map. Before using a comparison, check `reference_valid=1` in `frames.csv`. The exporter compares the per-pixel layer count with an independent overdraw pass and checks for overflow. The gallery does not change the publication plan or validate past measurements.
+
+A separate fix to the legacy smoke, quick and stress case initializer restores the requested opacity and capture flag. Earlier runs of those profiles may have used 0 or 1 for opacity. The publication plan has its own initializer.
+
+After building the desktop target, run either command from the project root in PowerShell. Use `-Exe` with the script to specify a custom build path. Each export creates a new directory of 1600 × 900 PNGs without UI or benchmark timings.
+
+```powershell
+.\export_gallery.ps1
+.\cmake-build-release\gfx-research-alpha.exe --gallery=1600 --gallery-out=results/gallery
+```
+
 ## Publication scenes
 
 All scenes are part of **Tests > Publication test**. The suite includes the following complex scenes:
