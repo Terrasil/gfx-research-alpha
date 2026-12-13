@@ -1,0 +1,49 @@
+Renderer: llvmpipe (LLVM 19.1.7, 256 bits)
+OpenGL: 4.6 (Core Profile) Mesa 25.0.7-2
+PASS link: scene.vert, pattern_opaque.frag
+PASS link: scene.vert, pattern_capture.frag
+PASS link: scene.vert, pattern_coverage.frag
+PASS link: scene.vert, opaque_gbuffer.frag
+PASS link: scene.vert, raw_dither.frag
+PASS link: scene.vert, layered_wboit_support.frag
+PASS link: scene.vert, forward_reference.frag
+PASS link: scene.vert, depth_peel.frag
+PASS link: scene.vert, transparent_wboit.frag
+PASS link: scene.vert, global_reveal.frag
+PASS link: fullscreen.vert, depth_peel_accumulate.frag
+PASS link: fullscreen.vert, depth_peel_resolve.frag
+PASS link: fullscreen.vert, wboit_resolve.frag
+PASS link: fullscreen.vert, layered_wboit_resolve.frag
+PASS link: fullscreen.vert, display.frag
+PASS link: scene.vert, layered_wboit.geom, transparent_layered_wboit.frag
+PASS link: deferred_lighting_full.comp
+PASS link: pattern_resolve.comp
+PASS link: pattern_resolve_ordered.comp
+PASS link: pattern_resolve_binned.comp
+PASS link: scene.vert, v5_pattern_capture.frag
+PASS link: scene.vert, v5_pattern_coverage.frag
+PASS link: v5_pattern_resolve.comp
+PASS link: v5_pattern_resolve_ordered.comp
+PASS link: scene.vert, pattern_capture.frag
+PASS link: scene.vert, pattern_coverage.frag
+PASS link: scene.vert, pattern_capture_depth.frag
+PASS link: scene.vert, pattern_coverage_depth.frag
+PASS link: scene.vert, pattern_opaque.frag
+PASS link: legacy_pattern_resolve.comp
+PASS link: scene.vert, forward_reference.frag
+PASS link: scene.vert, depth_peel.frag
+PASS link: fullscreen.vert, depth_peel_accumulate.frag
+PASS link: fullscreen.vert, depth_peel_resolve.frag
+PASS sorted forward: back-to-front RGB and opaque depth rejection
+PASS depth peeling: arbitrary draw order, exact count=3, aggregate alpha and RGB
+PASS link: scene.vert, transparent_wboit.frag
+PASS link: fullscreen.vert, wboit_resolve.frag
+PASS WBOIT: weighted RGB, multiplicative revealage, opaque occlusion
+PASS link: scene.vert, layered_wboit.geom, transparent_layered_wboit.frag
+PASS Layered WBOIT: far-tail color retained in last bin
+PASS link: scene.vert, raw_dither.frag
+PASS link: scene.vert, deferred_dither.frag
+PASS matched forward/deferred Bayer screen-door sample selection and opaque occlusion
+PASS link: scene.vert, stochastic_single.frag
+PASS link: scene.vert, deferred_dither.frag
+PASS matched forward/deferred stochastic sample selection and opaque occlusion

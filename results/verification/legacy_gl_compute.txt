@@ -1,0 +1,30 @@
+Renderer: llvmpipe (LLVM 19.1.7, 256 bits)
+OpenGL: 4.6 (Core Profile) Mesa 25.0.7-2
+PASS link: scene.vert, pattern_opaque.frag
+PASS link: scene.vert, pattern_capture.frag
+PASS link: scene.vert, pattern_coverage.frag
+PASS link: scene.vert, opaque_gbuffer.frag
+PASS link: scene.vert, raw_dither.frag
+PASS link: scene.vert, layered_wboit_support.frag
+PASS link: scene.vert, forward_reference.frag
+PASS link: scene.vert, depth_peel.frag
+PASS link: scene.vert, transparent_wboit.frag
+PASS link: scene.vert, global_reveal.frag
+PASS link: fullscreen.vert, depth_peel_accumulate.frag
+PASS link: fullscreen.vert, depth_peel_resolve.frag
+PASS link: fullscreen.vert, wboit_resolve.frag
+PASS link: fullscreen.vert, layered_wboit_resolve.frag
+PASS link: fullscreen.vert, display.frag
+PASS link: scene.vert, layered_wboit.geom, transparent_layered_wboit.frag
+PASS link: deferred_lighting_full.comp
+PASS link: pattern_resolve.comp
+PASS resolve: 1x1, all 4 modes, partial border tiles, random coverage/depth
+PASS resolve: 2x2, all 4 modes, partial border tiles, random coverage/depth
+PASS resolve: 3x3, all 4 modes, partial border tiles, random coverage/depth
+PASS resolve: 4x4, all 4 modes, partial border tiles, random coverage/depth
+PASS resolve: 5x5, all 4 modes, partial border tiles, random coverage/depth
+PASS resolve: 6x6, all 4 modes, partial border tiles, random coverage/depth
+PASS resolve: 7x7, all 4 modes, partial border tiles, random coverage/depth
+PASS resolve: 8x8, all 4 modes, partial border tiles, random coverage/depth
+All shader and resolve checks passed.
+PASS synthetic scene: actual shader output quality metrics written to results/verification/synthetic_scene.csv.

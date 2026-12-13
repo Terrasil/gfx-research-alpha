@@ -1,6 +1,37 @@
+# Local dependency caches
+/thirdparty/
+/vendor/
+/.cpm-cache/
+/_deps/
+
+# CMake and IDE output
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+/CMakeCache.txt
+/CMakeFiles/
+/CTestTestfile.cmake
+/Testing/
+/cmake_install.cmake
+/install_manifest.txt
+/compile_commands.json
+/Makefile
+/build.ninja
+/.ninja_*
+/rules.ninja
+/CMakeUserPresets.json
 .idea/
-.cpm-cache/
-thirdparty/
-cmake-build-*/
-out/
-results/
+.vs/
+.vscode/
+.cache/
+
+# Generated local state
+/results/*
+!/results/verification/
+imgui.ini
+__pycache__/
+*.py[cod]
+.venv/
+Thumbs.db
+.DS_Store

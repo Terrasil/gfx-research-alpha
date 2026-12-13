@@ -1,0 +1,1 @@
+WPDT math: all checks passed (kernels 1-8, blend, transmittance, mask, permutation, slot 63, optical thickness).

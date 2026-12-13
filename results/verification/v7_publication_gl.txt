@@ -1,0 +1,42 @@
+Renderer: llvmpipe (LLVM 19.1.7, 256 bits)
+OpenGL: 4.6 (Core Profile) Mesa 25.0.7-2
+PASS link: scene.vert, pattern_opaque.frag
+PASS link: scene.vert, pattern_capture.frag
+PASS link: scene.vert, pattern_coverage.frag
+PASS link: scene.vert, opaque_gbuffer.frag
+PASS link: scene.vert, raw_dither.frag
+PASS link: scene.vert, layered_wboit_support.frag
+PASS link: scene.vert, forward_reference.frag
+PASS link: scene.vert, depth_peel.frag
+PASS link: scene.vert, transparent_wboit.frag
+PASS link: scene.vert, global_reveal.frag
+PASS link: fullscreen.vert, depth_peel_accumulate.frag
+PASS link: fullscreen.vert, depth_peel_resolve.frag
+PASS link: fullscreen.vert, wboit_resolve.frag
+PASS link: fullscreen.vert, layered_wboit_resolve.frag
+PASS link: fullscreen.vert, display.frag
+PASS link: scene.vert, layered_wboit.geom, transparent_layered_wboit.frag
+PASS link: deferred_lighting_full.comp
+PASS link: pattern_resolve.comp
+PASS link: pattern_resolve_ordered.comp
+PASS link: pattern_resolve_binned.comp
+PASS link: scene.vert, v5_pattern_capture.frag
+PASS link: scene.vert, v5_pattern_coverage.frag
+PASS link: v5_pattern_resolve.comp
+PASS link: v5_pattern_resolve_ordered.comp
+PASS link: scene.vert, pattern_capture.frag
+PASS link: scene.vert, pattern_coverage.frag
+PASS link: scene.vert, pattern_capture_depth.frag
+PASS link: scene.vert, pattern_coverage_depth.frag
+PASS link: scene.vert, pattern_opaque.frag
+PASS link: legacy_pattern_resolve.comp
+PASS link: scene.vert, stochastic_single.frag
+PASS link: scene.vert, hybrid_tail.frag
+PASS link: scene.vert, deferred_dither.frag
+PASS link: fullscreen.vert, hybrid_resolve.frag
+PASS link: pattern_resolve_ablation.comp
+PASS link: deferred_dither_filter.comp
+PASS ablation mode 0 equals original, modes 1-5 finite, alpha preserved: 4
+PASS ablation mode 0 equals original, modes 1-5 finite, alpha preserved: 24
+PASS hybrid resolve RGB and aggregate opacity
+PASS filtered dither reconstruction

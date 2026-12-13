@@ -1,0 +1,26 @@
+Internal ctest changing into directory: /tmp/alpha-cpu
+Test project /tmp/alpha-cpu
+    Start 1: reference_math
+1/2 Test #1: reference_math ...................   Passed    0.03 sec
+    Start 2: publication_tests
+2/2 Test #2: publication_tests ................   Passed    0.16 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   0.19 sec
+jobs=3700 preview=32 timed_and_warmup_frames=1554000
+E1-depth,360
+E2-light,385
+E3-resolution,220
+E4-opacity,440
+E5-background,110
+E5-camera,275
+E5-kernel,60
+E5-spatial,1595
+E6-temporal,165
+E9-ablation,90
+supplement jobs=1715
+supplement jobs=57
+supplement jobs=360
+supplement jobs=9
+PASS plan, uniqueness, metrics, temporal, memory

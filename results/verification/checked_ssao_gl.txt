@@ -1,0 +1,42 @@
+Renderer: llvmpipe (LLVM 19.1.7, 256 bits)
+OpenGL: 4.6 (Core Profile) Mesa 25.0.7-2
+PASS link: scene.vert, pattern_opaque.frag
+PASS link: scene.vert, pattern_capture.frag
+PASS link: scene.vert, pattern_coverage.frag
+PASS link: scene.vert, opaque_gbuffer.frag
+PASS link: scene.vert, raw_dither.frag
+PASS link: scene.vert, layered_wboit_support.frag
+PASS link: scene.vert, forward_reference.frag
+PASS link: scene.vert, depth_peel.frag
+PASS link: scene.vert, transparent_wboit.frag
+PASS link: scene.vert, global_reveal.frag
+PASS link: fullscreen.vert, depth_peel_accumulate.frag
+PASS link: fullscreen.vert, depth_peel_resolve.frag
+PASS link: fullscreen.vert, wboit_resolve.frag
+PASS link: fullscreen.vert, layered_wboit_resolve.frag
+PASS link: fullscreen.vert, display.frag
+PASS link: scene.vert, layered_wboit.geom, transparent_layered_wboit.frag
+PASS link: deferred_lighting_full.comp
+PASS link: pattern_resolve.comp
+PASS link: pattern_resolve_ordered.comp
+PASS link: pattern_resolve_binned.comp
+PASS link: scene.vert, v5_pattern_capture.frag
+PASS link: scene.vert, v5_pattern_coverage.frag
+PASS link: v5_pattern_resolve.comp
+PASS link: v5_pattern_resolve_ordered.comp
+PASS link: scene.vert, pattern_capture.frag
+PASS link: scene.vert, pattern_coverage.frag
+PASS link: scene.vert, pattern_capture_depth.frag
+PASS link: scene.vert, pattern_coverage_depth.frag
+PASS link: scene.vert, pattern_opaque.frag
+PASS link: legacy_pattern_resolve.comp
+PASS link: scene.vert, stochastic_single.frag
+PASS link: scene.vert, hybrid_tail.frag
+PASS link: scene.vert, deferred_dither.frag
+PASS link: scene.vert, layered_wboit.geom, transparent_layered_wboit.frag
+PASS link: scene.vert, overdraw.frag
+PASS link: deferred_lighting_ssao.comp
+PASS overdraw: 3 fragments, 2 unique surface slots at every pixel
+PASS procedural smoke: center covered, transparent corner rejected
+PASS SSAO strength changes lit RGB, not just mask
+PASS SSAO: naive=0.00000, alpha-weighted=0.73242, flat plane=1
