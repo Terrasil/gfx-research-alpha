@@ -1,6 +1,11 @@
 # gfx-research-alpha
 
-**Weighted Pattern-Based Deferred Transparency for Efficient Multi-Layer Rendering**
+## High-resolution export
+
+Build the desktop target first. The PowerShell script exports native 3840 × 2160 frames by default. Supply -Width 1600 for a 1600 × 900 run or -Width 1920 for Full HD. Use -Exe to specify the built executable if needed. The GUI and numerical publication suite retain their own resolution controls. The source bundle also includes a cross-platform launcher in the parent directory.
+
+
+**Weighted Pattern-Based Deferred Transparency with Bounded Material Sampling**
 
 Research implementation of Weighted, Depth-Anchored and Depth-Binned WPDT, with optional temporal reconstruction. Depth-Binned (maximum kernel 4) is the default interactive method. The method implementations are unchanged. The unified benchmark runs the original experiments, complex geometry, overdraw, SSAO compatibility and an additional resolution sweep with a fixed central camera. Existing acquired data need not be rerun for the paper; keep acquisition manifests and exclude invalid quality references.
 
@@ -8,15 +13,15 @@ Research implementation of Weighted, Depth-Anchored and Depth-Binned WPDT, with 
 
 In **Method** open **Geometry** and pick *Gallery / Glass iris* or *Gallery / Mountain relief*. **Figure preset** restores the camera, material and lighting. **Detail** moves closer. **F9** saves the frame without controls. The background uses Sponza from the pinned base project. The new meshes are generated locally.
 
-The exporter captures both installations with 64 lights, SSAO off and fixed opacity per scene. It saves depth peeling, WBOIT, eight-layer WBOIT, Depth-Binned WPDT (maximum kernel 4×4) and an overdraw map. Before using a comparison, check `reference_valid=1` in `frames.csv`. The exporter compares the per-pixel layer count with an independent overdraw pass and checks for overflow. The gallery does not change the publication plan or validate past measurements.
+The exporter captures both installations with 64 lights, SSAO off and fixed opacity per scene. It saves depth peeling, WBOIT, eight-layer WBOIT, Depth-Anchored WPDT (effective side at most three), Depth-Binned WPDT (maximum kernel 4×4) and an overdraw map. The comparison.csv file reports linear foreground RGB RMSE against the count-checked peel result. Before using a comparison, check `reference_valid=1` in `frames.csv`. The exporter compares the per-pixel layer count with an independent overdraw pass and checks for overflow. The gallery does not change the publication plan or validate past measurements.
 
 A separate fix to the legacy smoke, quick and stress case initializer restores the requested opacity and capture flag. Earlier runs of those profiles may have used 0 or 1 for opacity. The publication plan has its own initializer.
 
-After building the desktop target, run either command from the project root in PowerShell. Use `-Exe` with the script to specify a custom build path. Each export creates a new directory of 1600 × 900 PNGs without UI or benchmark timings.
+After building the desktop target, run either command from the project root in PowerShell. Use `-Exe` with the script to specify a custom build path. Each export creates a new directory of PNGs without UI or benchmark timings.
 
 ```powershell
 .\export_gallery.ps1
-.\cmake-build-release\gfx-research-alpha.exe --gallery=1600 --gallery-out=results/gallery
+.\cmake-build-release\gfx-research-alpha.exe --gallery=3840 --gallery-out=results/gallery
 ```
 
 ## Publication scenes

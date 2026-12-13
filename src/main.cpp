@@ -426,8 +426,8 @@ namespace {
         explicit AlphaResearch(LaunchOptions options) :
             Application({
                 .title = "gfx-research-alpha",
-                .width = options.galleryWidth?options.galleryWidth:1600,
-                .height = options.galleryWidth?options.galleryWidth*9/16:900,
+                .width = options.galleryWidth?960:1600,
+                .height = options.galleryWidth?540:900,
                 .vsync = false
             }),
             launchOptions_(std::move(options)) {}
@@ -436,7 +436,10 @@ namespace {
         bool on_init() override {
             root_ = GFX_RESEARCH_SOURCE_DIR;
             if (!loadShaders()) return false;
-            if (!createTargets(config().width, config().height)) return false;
+            // Gallery captures are offscreen and independent of desktop scaling or monitor size.
+            renderWidth_ = launchOptions_.galleryWidth ? launchOptions_.galleryWidth : config().width;
+            renderHeight_ = launchOptions_.galleryWidth ? renderWidth_ * 9 / 16 : config().height;
+            if (!createTargets(renderWidth_, renderHeight_)) return false;
 
             plane_ = gfx::research::make_plane(20.0f, 8);
             card_ = gfx::research::make_plane(1.0f, 1);
@@ -457,8 +460,6 @@ namespace {
             glDisable(GL_CULL_FACE);
             glDisable(GL_BLEND);
 
-            renderWidth_ = config().width;
-            renderHeight_ = config().height;
             glCreateQueries(GL_TIME_ELAPSED, 1, &benchmarkQuery_);
             glCreateQueries(GL_TIMESTAMP, 10, stageQueries_.data());
             glCreateQueries(GL_ANY_SAMPLES_PASSED, 1, &peelProbe_);
@@ -466,7 +467,7 @@ namespace {
             return true;
         }
         void on_resize(int width, int height) override {
-            if (benchmarkRunning_ || width <= 0 || height <= 0) return;
+            if (launchOptions_.galleryWidth || benchmarkRunning_ || width <= 0 || height <= 0) return;
             if (!createTargets(width,height)) throw std::runtime_error("Framebuffer resize failed");
             renderWidth_=width; renderHeight_=height;
         }

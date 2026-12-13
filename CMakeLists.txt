@@ -14,7 +14,12 @@ if(GFX_ALPHA_TESTS_ONLY)
 endif()
 
 set(GFX_RESEARCH_BASE_GIT_TAG a419073ff7c5fd781ef52a4ff9fcdb0c67c5275c CACHE STRING "gfx-research-base Git revision")
-set(GFX_RESEARCH_BASE_LOCAL_PATH "" CACHE PATH "Optional local gfx-research-base checkout")
+# Detect the adjacent shared source tree when the projects are unpacked together.
+set(_base_default "")
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/../gfx-research-base/CMakeLists.txt")
+    get_filename_component(_base_default "${CMAKE_CURRENT_LIST_DIR}/../gfx-research-base" ABSOLUTE)
+endif()
+set(GFX_RESEARCH_BASE_LOCAL_PATH "${_base_default}" CACHE PATH "Optional local gfx-research-base checkout")
 
 if(GFX_RESEARCH_BASE_LOCAL_PATH)
     add_subdirectory("${GFX_RESEARCH_BASE_LOCAL_PATH}" "${CMAKE_BINARY_DIR}/gfx-research-base")
